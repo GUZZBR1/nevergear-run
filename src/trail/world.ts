@@ -52,7 +52,7 @@ interface Runner extends Npc {
   held: boolean;
   /** The rival this one is making room for. */
   yieldingTo?: Runner;
-  /** The pace a rival is trying to run; `speed` is what it actually moved at. */
+  /** The pace a runner is trying to run; `speed` is what it actually moved at. */
   effort: number;
   /** Where it was one step ago, to draw it between steps. */
   last: { distance: number; lane: number; generation: number };
@@ -100,12 +100,12 @@ export class TrailWorld {
     });
     for (let i = 0; i < (options.joggers ?? JOGGERS); i += 1) {
       const runner = this.create(`jogger-${i}`, 'jogger', this.between(20, this.ahead()), this.between(-1.5, 1.5));
-      runner.speed = this.pace('jogger');
+      runner.speed = runner.effort = this.pace('jogger');
     }
     for (let i = 0; i < (options.oncoming ?? ONCOMING); i += 1) {
       const lane = (i % 2 ? 1 : -1) * ONCOMING_LANE;
       const runner = this.create(`oncoming-${i}`, 'oncoming', this.between(40, this.ahead()), lane);
-      runner.speed = this.pace('oncoming');
+      runner.speed = runner.effort = this.pace('oncoming');
     }
     const spectators =
       options.spectators ?? Array.from({ length: SPECTATORS }, (_, i) => ((i + 0.5) * this.course.length) / SPECTATORS);
@@ -178,13 +178,27 @@ export class TrailWorld {
       // Steer first: a pass has to be judged on the lane it will be made in.
       this.steer(runner, dt);
       if (runner.profile) this.race(runner, runner.profile, events);
-      else {
-        runner.distance += runner.speed * dt;
-        this.recycle(runner);
-      }
+      else this.stroll(runner);
       runner.s = wrap(runner.distance, this.course.length);
       if (runner.profile) this.compare(runner, previous, before, events);
     }
+  }
+
+  /** Moves an ambient runner. Oncoming ones share a narrow verge, so they queue behind slower ones. */
+  private stroll(runner: Runner): void {
+    const previous = runner.distance;
+    let distance = previous + runner.effort * STEP_S;
+    if (runner.role === 'oncoming') {
+      for (const other of this.runners) {
+        if (other === runner || other.role !== 'oncoming' || other.home !== runner.home) continue;
+        // They run towards smaller distances, so the one in front is behind on the lap.
+        const gap = lapDelta(other.distance, previous, this.course.length);
+        if (gap > 0 && gap < NEAR_M) distance = Math.min(previous, Math.max(distance, previous - gap + FOLLOW_GAP_M));
+      }
+    }
+    runner.distance = distance;
+    runner.speed = (distance - previous) / STEP_S;
+    this.recycle(runner);
   }
 
   private abreast(follower: Runner, leader: Runner): boolean {
@@ -345,7 +359,7 @@ export class TrailWorld {
     // Left behind: back in at the far end. Ran off ahead: back in behind the camera.
     const next = relative < 0 ? this.between(ahead * 0.6, ahead) : -WINDOW_BEHIND;
     runner.distance = this.player.distance + next;
-    runner.speed = this.pace(role);
+    runner.speed = runner.effort = this.pace(role);
     if (role === 'jogger') runner.home = this.between(-HALF_WIDTH, HALF_WIDTH);
     runner.lane = runner.home;
     runner.generation += 1;

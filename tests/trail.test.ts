@@ -409,3 +409,63 @@ describe('third review findings', () => {
     expect(closest).toBeGreaterThanOrEqual(0.9);
   }, 60_000);
 });
+
+describe('fourth review findings', () => {
+  it('queues oncoming runners that share a verge instead of running through each other', () => {
+    const appeared = new Map<string, { generation: number; timeS: number }>();
+    const overlaps = new Set<string>();
+    let queued = 0;
+    race(20, 2.8, (world, _events, timeS) => {
+      const coming = world.npcs.filter((n) => n.role === 'oncoming');
+      for (const n of coming)
+        if (appeared.get(n.id)?.generation !== n.generation) appeared.set(n.id, { generation: n.generation, timeS });
+      // A runner that has just been recycled may land on another; it has not run through it.
+      const settled = (id: string) => timeS - appeared.get(id)!.timeS > 3;
+      for (const a of coming)
+        for (const b of coming) {
+          if (a.id >= b.id || !settled(a.id) || !settled(b.id) || a.lane * b.lane < 0) continue;
+          const gap = Math.abs(lapDelta(a.distance, b.distance, 600));
+          if (gap < 0.5 && Math.abs(a.lane - b.lane) < 0.8) overlaps.add(`${a.id}/${b.id}@${timeS.toFixed(0)}`);
+          if (gap < 1.4) queued += 1;
+        }
+    });
+    expect(queued).toBeGreaterThan(0);
+    expect([...overlaps]).toEqual([]);
+  }, 60_000);
+
+  it('gives a recycled runner the new pace it is published with', () => {
+    const world = make({ rivals: [], joggers: 1, oncoming: 1, spectators: [] });
+    const seen = new Set<string>();
+    let distance = 0;
+    for (let i = 0; i < 400; i += 1) {
+      const before = world.npcs;
+      distance += 1;
+      world.update(0.05, { distance, lane: 0, speed: 20 });
+      world.npcs.forEach((npc, index) => {
+        if (npc.generation === before[index]!.generation) return;
+        const announced = npc.speed;
+        distance += 1;
+        world.update(0.05, { distance, lane: 0, speed: 20 });
+        expect(world.npcs[index]!.speed).toBeCloseTo(announced, 6);
+        seen.add(npc.id);
+      });
+    }
+    expect(seen.size).toBe(2);
+  });
+
+  it('gives a queued oncoming runner its own pace back once the way is clear', () => {
+    const world = make({ rivals: [], joggers: 0, oncoming: 3, spectators: [] });
+    type Inner = { distance: number; home: number; effort: number; speed: number; last: { distance: number } };
+    // Runners 0 and 2 share a verge: put the faster one right behind the slower.
+    const [slow, , fast] = (world as unknown as { runners: [Inner, Inner, Inner] }).runners;
+    slow.distance = 100;
+    fast.distance = 101.5;
+    slow.effort = slow.speed = -1.8;
+    fast.effort = fast.speed = -2.7;
+    play(world, 3, 0);
+    expect(fast.speed).toBeCloseTo(-1.8, 1);
+    slow.distance = 60;
+    play(world, 1, 0);
+    expect(fast.speed).toBeCloseTo(-2.7, 6);
+  });
+});
