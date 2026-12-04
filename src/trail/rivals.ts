@@ -39,6 +39,8 @@ const KICK_SHARE = 0.875;
 /** Climbs this steep are walked by a runner who is getting tired. */
 const HIKE_GRADE = 0.12;
 const HIKE_BELOW_STAMINA = 0.6;
+/** Once walking, the runner keeps walking until this recovered: no flicker at the threshold. */
+const HIKE_UNTIL_STAMINA = 0.75;
 const HIKE_SPEED = 0.48;
 const DRAIN_EFFORT = 0.08;
 const DRAIN_CLIMB = 0.09;
@@ -66,7 +68,8 @@ export function rivalStep(
 ): Effort {
   const { grade, progress01 } = context;
   const effort = progress01 < START_SHARE ? profile.start : progress01 >= KICK_SHARE ? profile.kick : 1;
-  const hiking = grade >= HIKE_GRADE && state.stamina01 < HIKE_BELOW_STAMINA && progress01 < KICK_SHARE;
+  const tired = state.stamina01 < (state.gait === 'hike' ? HIKE_UNTIL_STAMINA : HIKE_BELOW_STAMINA);
+  const hiking = grade >= HIKE_GRADE && tired && progress01 < KICK_SHARE;
   const terrain =
     grade > 0
       ? Math.max(0.35, 1 - grade * (3.5 - 2 * profile.climb))

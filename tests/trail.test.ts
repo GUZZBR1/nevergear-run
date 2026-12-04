@@ -126,3 +126,150 @@ describe('TrailWorld', () => {
     expect(events.some((e) => e.type === 'overtook' || e.type === 'overtaken')).toBe(true);
   });
 });
+
+const hilly: Course = {
+  length: 600,
+  gradeAt: (s) => (s < 150 ? 0 : s < 250 ? 0.16 : s < 350 ? -0.12 : s < 450 ? 0.05 : -0.02),
+  narrowAt: (s) => s >= 180 && s < 300,
+};
+
+/** Runs the hilly race at a steady pace, handing every frame to `each`. */
+function race(fps: number, speed: number, each?: (world: TrailWorld, events: TrailEvent[], timeS: number) => void) {
+  const world = new TrailWorld({ course: hilly, goal: 600 });
+  for (let frame = 1; frame <= 320 * fps; frame += 1) {
+    const timeS = frame / fps;
+    const events = world.update(1 / fps, { distance: speed * timeS, lane: 0, speed });
+    each?.(world, events, timeS);
+  }
+  return world;
+}
+
+describe('review findings', () => {
+  it('gives the same result at 30 and 60 frames per second', () => {
+    for (const speed of [2.8, 3.2]) {
+      const slow = race(30, speed).standings();
+      const fast = race(60, speed).standings();
+      expect(slow.map((e) => e.id)).toEqual(fast.map((e) => e.id));
+      expect(slow.every((entry) => entry.finishS !== undefined)).toBe(true);
+      slow.forEach((entry, i) => expect(entry.finishS).toBeCloseTo(fast[i]!.finishS!, 4));
+    }
+  }, 30_000); // Four whole races.
+
+  it('reports no pass once either runner has finished', () => {
+    const finished = new Map<string, number>();
+    const late: string[] = [];
+    race(60, 2.8, (_world, events, timeS) => {
+      for (const event of events) if (event.type === 'finish') finished.set(event.id, event.timeS);
+      for (const event of events)
+        if (event.type === 'overtook' || event.type === 'overtaken')
+          if (Math.min(finished.get(event.id) ?? Infinity, finished.get('player') ?? Infinity) < timeS - 0.1)
+            late.push(`${event.id}@${timeS.toFixed(1)}`);
+    });
+    expect(late).toEqual([]);
+  });
+
+  it('does not flicker between walking and running on a long climb', () => {
+    let state = { speed: 1.4, stamina01: 0.599, gait: 'run' as 'run' | 'hike' | 'idle' | 'cheer' };
+    let changes = 0;
+    for (let i = 0; i < 600; i += 1) {
+      const next = rivalStep(rival('Lia'), state, { grade: 0.16, progress01: 0.5, referenceSpeed: 3, pull: 1 }, 0.05);
+      if (next.gait !== state.gait) changes += 1;
+      state = next;
+    }
+    // Half a minute: each walk or run now lasts several seconds.
+    expect(changes).toBeLessThanOrEqual(6);
+  });
+
+  it('lets rivals pass on single track only with room between them', () => {
+    const slow = { ...rival('Lia'), name: 'slow', pace: 0.5 };
+    const fast = { ...rival('Lia'), name: 'fast', pace: 1.2 };
+    const world = make({
+      course: { ...flat, narrowAt: () => true },
+      // The first and third start in the same lane.
+      rivals: [slow, { ...slow, name: 'other', pace: 0.2 }, fast],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    let passes = 0;
+    let wasAhead = true;
+    play(world, 30, 0, 0, () => {
+      const [a, , b] = world.npcs;
+      const ahead = a!.distance > b!.distance;
+      if (ahead !== wasAhead) {
+        passes += 1;
+        expect(Math.abs(a!.lane - b!.lane)).toBeGreaterThanOrEqual(0.95);
+      }
+      wasAhead = ahead;
+    });
+    expect(passes).toBe(1);
+  });
+
+  it('keeps room across the trail in every pass on the narrow part of the course', () => {
+    const before = new Map<string, number>();
+    const tight: string[] = [];
+    let passes = 0;
+    race(30, 2.8, (world, _events, timeS) => {
+      const rivals = world.npcs.filter((n) => n.role === 'rival' && n.finishS === undefined);
+      for (const a of rivals)
+        for (const b of rivals) {
+          if (a.id >= b.id) continue;
+          const key = `${a.id}/${b.id}`;
+          const gap = a.distance - b.distance;
+          if ((before.get(key) ?? gap) * gap < 0 && hilly.narrowAt(a.s)) {
+            passes += 1;
+            if (Math.abs(a.lane - b.lane) < 0.95) tight.push(`${key}@${timeS.toFixed(1)}`);
+          }
+          before.set(key, gap);
+        }
+    });
+    expect(passes).toBeGreaterThan(0);
+    expect(tight).toEqual([]);
+  });
+
+  it('keeps runners going opposite ways apart', () => {
+    const hits: string[] = [];
+    let meetings = 0;
+    const appeared = new Map<string, { generation: number; timeS: number }>();
+    race(30, 2.8, (world, _events, timeS) => {
+      const npcs = world.npcs;
+      for (const n of npcs)
+        if (appeared.get(n.id)?.generation !== n.generation) appeared.set(n.id, { generation: n.generation, timeS });
+      const settled = (id: string) => timeS - appeared.get(id)!.timeS > 3;
+      for (const coming of npcs.filter((n) => n.role === 'oncoming'))
+        for (const other of npcs.filter((n) => n.role === 'jogger' || n.role === 'rival'))
+          if (settled(coming.id) && settled(other.id) && Math.abs(lapDelta(coming.distance, other.distance, 600)) < 0.5) {
+            meetings += 1;
+            if (Math.abs(coming.lane - other.lane) < 0.8) hits.push(`${coming.id}/${other.id}@${timeS.toFixed(1)}`);
+          }
+    });
+    expect(meetings).toBeGreaterThan(20);
+    expect(hits).toEqual([]);
+  });
+
+  it('reports the speed a queued runner really moves at', () => {
+    const slow = { ...rival('Lia'), name: 'slow', pace: 0.1 };
+    const fast = { ...rival('Lia'), name: 'fast', pace: 1.2 };
+    const world = make({
+      course: { ...flat, narrowAt: () => true },
+      rivals: [slow, fast],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    let held = 0;
+    let before = world.npcs[1]!.distance;
+    play(world, 6, 0, 0, () => {
+      const npc = world.npcs[1]!;
+      const moved = (npc.distance - before) / 0.1;
+      if (moved < 0.35) {
+        held += 1;
+        expect(npc.speed).toBeLessThan(0.7);
+      }
+      before = npc.distance;
+    });
+    expect(held).toBeGreaterThan(5);
+  });
+});

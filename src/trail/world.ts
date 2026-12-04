@@ -29,8 +29,13 @@ const NEAR_M = 4;
 const BODY_M = 1;
 const SIDESTEP_M = 1.4;
 const FOLLOW_GAP_M = 1.2;
-/** Stuck this long on single track, the runner ahead lets the one behind through. */
+/** Stuck this long on single track, the runner behind asks the one ahead to make room. */
 const PATIENCE_S = 4;
+/** Room across the trail needed to go past. */
+const CLEARANCE_M = 1;
+/** Runners meeting head on start moving over this far apart, and each keeps this far to its right. */
+const MEETING_M = 14;
+const KEEP_RIGHT_M = 0.9;
 const SPECTATOR_LANE = 3.5;
 const JOGGERS = 16;
 const ONCOMING = 10;
@@ -40,6 +45,12 @@ interface Runner extends Npc {
   home: number;
   profile?: RivalProfile;
   blockedS: number;
+  /** The rival this one is making room for. */
+  yieldingTo?: Runner;
+  /** The pace a rival is trying to run; `speed` is what it actually moved at. */
+  effort: number;
+  /** Where it was one step ago, to draw it between steps. */
+  last: { distance: number; lane: number; generation: number };
   /** Whether it was ahead of the player at the last look. */
   ahead: boolean;
 }
@@ -62,8 +73,12 @@ export class TrailWorld {
   private readonly goal: number;
   private readonly referenceSpeed: number;
   private readonly catchUp: number;
-  private timeS = 0;
+  /** Steps simulated so far, and the time the caller has reached. */
+  private steps = 0;
+  private clockS = 0;
+  /** The player at the last simulated step, and as last reported. */
   private player: PlayerState = { distance: 0, lane: 0, speed: 0 };
+  private sample: PlayerState = { distance: 0, lane: 0, speed: 0 };
   private playerFinishS?: number;
 
   constructor(options: TrailOptions) {
@@ -96,32 +111,38 @@ export class TrailWorld {
     });
   }
 
+  /** Everyone, drawn between the last two steps so motion stays smooth at any frame rate. */
   get npcs(): readonly Npc[] {
-    return this.runners.map(({ home, profile, blockedS, ahead, ...npc }) => ({ ...npc }));
+    const share = clamp(this.clockS / STEP_S - this.steps + 1, 0, 1);
+    return this.runners.map(({ home, profile, blockedS, yieldingTo, effort, last, ahead, ...npc }) => {
+      if (last.generation !== npc.generation) return npc;
+      const distance = last.distance + (npc.distance - last.distance) * share;
+      return { ...npc, distance, s: wrap(distance, this.course.length), lane: last.lane + (npc.lane - last.lane) * share };
+    });
   }
 
-  /** Advances the world by `dt` seconds to where the player now is. */
+  /**
+   * Advances the world by `dt` seconds to where the player now is. Decisions run on a fixed clock,
+   * so the frame rate does not change the race.
+   */
   update(dt: number, player: PlayerState): TrailEvent[] {
     const events: TrailEvent[] = [];
     if (!(dt > 0)) return events;
-    const from = this.player;
-    const steps = Math.ceil(dt / STEP_S);
-    for (let i = 1; i <= steps; i += 1) {
-      const share = i / steps;
-      this.step(
-        dt / steps,
-        { ...player, distance: from.distance + (player.distance - from.distance) * share },
-        events,
-      );
+    const startS = this.clockS;
+    const from = this.sample;
+    this.clockS += dt;
+    while ((this.steps + 1) * STEP_S <= this.clockS + 1e-9) {
+      const share = clamp(((this.steps + 1) * STEP_S - startS) / dt, 0, 1);
+      this.step({ ...player, distance: from.distance + (player.distance - from.distance) * share }, events);
     }
-    this.player = { ...player };
+    this.sample = { ...player };
     return events;
   }
 
   /** The race order: finishers by time, then everyone else by distance covered. */
   standings(): Standing[] {
     const entries = [
-      { id: 'player', distance: this.player.distance, finishS: this.playerFinishS },
+      { id: 'player', distance: this.sample.distance, finishS: this.playerFinishS },
       ...this.runners.filter((r) => r.role === 'rival'),
     ];
     return entries
@@ -129,14 +150,17 @@ export class TrailWorld {
       .map(({ id, distance, finishS }, i) => ({ id, distance, finishS, place: i + 1 }));
   }
 
-  private step(dt: number, player: PlayerState, events: TrailEvent[]): void {
+  private step(player: PlayerState, events: TrailEvent[]): void {
+    const dt = STEP_S;
     const before = this.player.distance;
     this.player = player;
-    this.timeS += dt;
+    this.steps += 1;
     if (this.playerFinishS === undefined && player.distance >= this.goal) {
-      this.playerFinishS = this.timeAtLine(before, player.distance, dt);
+      this.playerFinishS = this.timeAtLine(before, player.distance);
       events.push({ type: 'finish', id: 'player', timeS: this.playerFinishS });
     }
+    for (const runner of this.runners)
+      runner.last = { distance: runner.distance, lane: runner.lane, generation: runner.generation };
     // Front to back, so a follower is held against where its leader is now.
     const order = [...this.runners].sort((a, b) => b.distance - a.distance);
     for (const runner of order) {
@@ -145,18 +169,19 @@ export class TrailWorld {
         continue;
       }
       const previous = runner.distance;
-      if (runner.profile) this.race(runner, runner.profile, dt, events);
+      if (runner.profile) this.race(runner, runner.profile, events);
       else {
         runner.distance += runner.speed * dt;
         this.recycle(runner);
       }
       runner.s = wrap(runner.distance, this.course.length);
       this.steer(runner, dt);
-      if (runner.profile) this.compare(runner, previous, events);
+      if (runner.profile) this.compare(runner, previous, before, events);
     }
   }
 
-  private race(runner: Runner, profile: RivalProfile, dt: number, events: TrailEvent[]): void {
+  private race(runner: Runner, profile: RivalProfile, events: TrailEvent[]): void {
+    const dt = STEP_S;
     const previous = runner.distance;
     if (runner.finishS !== undefined) {
       runner.speed = approach(runner.speed, 0, dt, 1.5);
@@ -167,7 +192,7 @@ export class TrailWorld {
     const gap = clamp((runner.distance - this.player.distance) / 60, -1, 1);
     const next = rivalStep(
       profile,
-      runner,
+      { speed: runner.effort, stamina01: runner.stamina01, gait: runner.gait },
       {
         grade: this.course.gradeAt(runner.s),
         progress01: runner.distance / this.goal,
@@ -176,59 +201,105 @@ export class TrailWorld {
       },
       dt,
     );
-    Object.assign(runner, next);
-    let distance = runner.distance + runner.speed * dt;
+    runner.effort = next.speed;
+    runner.stamina01 = next.stamina01;
+    runner.gait = next.gait;
+    let distance = previous + runner.effort * dt;
 
-    const leader = this.course.narrowAt(runner.s) ? this.leaderOf(runner) : undefined;
-    if (leader && distance > leader.distance - FOLLOW_GAP_M && runner.blockedS < PATIENCE_S) {
+    const leader = this.course.narrowAt(runner.s) ? this.blockerOf(runner) : undefined;
+    if (leader && distance > leader.distance - FOLLOW_GAP_M) {
       runner.blockedS += dt;
-      distance = Math.max(runner.distance, leader.distance - FOLLOW_GAP_M);
+      // The request stands until the pass is done; a leader serves one follower at a time.
+      if (runner.blockedS >= PATIENCE_S) leader.yieldingTo ??= runner;
+      distance = Math.max(previous, Math.min(distance, leader.distance - FOLLOW_GAP_M));
     } else if (!leader) runner.blockedS = 0;
     runner.distance = distance;
+    runner.speed = (distance - previous) / dt;
 
     if (distance >= this.goal) {
-      runner.finishS = this.timeAtLine(previous, distance, dt);
+      runner.finishS = this.timeAtLine(previous, distance);
       events.push({ type: 'finish', id: runner.id, timeS: runner.finishS });
     }
   }
 
-  /** The nearest rival just ahead on the trail. */
-  private leaderOf(runner: Runner): Runner | undefined {
-    let leader: Runner | undefined;
+  /** The nearest rival just ahead that has not made room. */
+  private blockerOf(runner: Runner): Runner | undefined {
+    let blocker: Runner | undefined;
     for (const other of this.runners) {
       const gap = other.distance - runner.distance;
-      if (other !== runner && other.profile && other.finishS === undefined && gap > 0 && gap < NEAR_M)
-        if (!leader || other.distance < leader.distance) leader = other;
+      if (other === runner || !other.profile || other.finishS !== undefined || gap <= 0 || gap >= NEAR_M) continue;
+      if (other.yieldingTo === runner && Math.abs(other.lane - runner.lane) >= CLEARANCE_M) continue;
+      if (!blocker || other.distance < blocker.distance) blocker = other;
     }
-    return leader;
+    return blocker;
   }
 
   private steer(runner: Runner, dt: number): void {
-    const narrow = this.course.narrowAt(runner.s);
-    const half = narrow ? NARROW_HALF_WIDTH : HALF_WIDTH;
-    let target = clamp(runner.home, -half, half);
-    const nearPlayer = Math.abs(lapDelta(this.player.distance, runner.distance, this.course.length)) < NEAR_M;
-    // Step round whoever is slower just ahead; the player comes first.
-    const obstacle =
-      nearPlayer && Math.abs(target - this.player.lane) < BODY_M
-        ? this.player.lane
-        : this.runners.find((other) => {
-            const gap = other.distance - runner.distance;
-            return other.role === runner.role && gap > 0 && gap < NEAR_M && Math.abs(other.lane - target) < BODY_M;
-          })?.lane;
-    if (obstacle !== undefined) {
-      const side = target >= obstacle ? 1 : -1;
-      const wanted = obstacle + side * SIDESTEP_M;
-      target = Math.abs(wanted) <= half ? wanted : clamp(obstacle - side * SIDESTEP_M, -half, half);
+    const half = this.course.narrowAt(runner.s) ? NARROW_HALF_WIDTH : HALF_WIDTH;
+    const direction = runner.role === 'oncoming' ? -1 : 1;
+    // How far ahead another runner is, the way this one is facing.
+    const gapTo = (other: Runner) => lapDelta(runner.distance, other.distance, this.course.length) * direction;
+    const others = this.runners.filter((other) => other !== runner && other.role !== 'spectator');
+    const meeting = others.some((other) => {
+      const gap = gapTo(other);
+      return (other.role === 'oncoming') !== (runner.role === 'oncoming') && gap > -BODY_M && gap < MEETING_M;
+    });
+    // Meeting someone, everyone keeps to their own right.
+    let min = -half;
+    let max = half;
+    if (meeting && direction > 0) min = Math.min(KEEP_RIGHT_M, half);
+    if (meeting && direction < 0) max = -Math.min(KEEP_RIGHT_M, half);
+    let target = clamp(runner.home, min, max);
+
+    // Making room on single track: the leader takes one edge and the follower the other.
+    const follower = runner.yieldingTo;
+    if (follower && (follower.distance > runner.distance + FOLLOW_GAP_M || !this.course.narrowAt(runner.s)))
+      runner.yieldingTo = undefined;
+    const partner = runner.yieldingTo ?? others.find((other) => other.yieldingTo === runner);
+    if (partner) {
+      const isLeader = partner === runner.yieldingTo;
+      const leaderSide = (isLeader ? runner.lane - partner.lane : partner.lane - runner.lane) >= 0 ? 1 : -1;
+      target = clamp((isLeader ? leaderSide : -leaderSide) * half, min, max);
+    } else {
+      // Step round whoever is slower just ahead.
+      const slower = others.find((other) => {
+        const gap = gapTo(other);
+        return (
+          (other.role === 'oncoming') === (runner.role === 'oncoming') &&
+          gap > 0 &&
+          gap < NEAR_M &&
+          Math.abs(other.lane - target) < BODY_M
+        );
+      });
+      if (slower) target = this.beside(target, slower.lane, min, max);
     }
+    // The player comes first.
+    const toPlayer = lapDelta(runner.distance, this.player.distance, this.course.length) * direction;
+    const reach = direction < 0 ? MEETING_M : NEAR_M;
+    if (toPlayer > -NEAR_M && toPlayer < reach && Math.abs(target - this.player.lane) < BODY_M)
+      target = this.beside(target, this.player.lane, -half, half);
     runner.lane = approach(runner.lane, target, dt, 0.35);
   }
 
-  private compare(runner: Runner, previous: number, events: TrailEvent[]): void {
-    const ahead = runner.distance > this.player.distance;
+  /** A lane next to an obstacle: on the side already preferred, unless the other has more room. */
+  private beside(target: number, obstacle: number, min: number, max: number): number {
+    const side = target >= obstacle ? 1 : -1;
+    const preferred = clamp(obstacle + side * SIDESTEP_M, min, max);
+    const other = clamp(obstacle - side * SIDESTEP_M, min, max);
+    return Math.abs(other - obstacle) > Math.abs(preferred - obstacle) + 1e-9 ? other : preferred;
+  }
+
+  private compare(runner: Runner, previous: number, playerBefore: number, events: TrailEvent[]): void {
+    const was = previous - playerBefore;
+    const now = runner.distance - this.player.distance;
+    const ahead = now > 0;
     // Only a change while moving counts, not the order on the starting grid.
-    if (ahead !== runner.ahead && (this.player.speed > 0 || runner.distance > previous))
-      events.push({ type: ahead ? 'overtaken' : 'overtook', id: runner.id });
+    if (ahead !== runner.ahead && (this.player.speed > 0 || runner.distance > previous)) {
+      // Past the line the order is settled: the crossing has to come before either finish.
+      const crossedS = this.timeAtShare(was !== now ? was / (was - now) : 1);
+      if (crossedS <= Math.min(runner.finishS ?? Infinity, this.playerFinishS ?? Infinity))
+        events.push({ type: ahead ? 'overtaken' : 'overtook', id: runner.id });
+    }
     runner.ahead = ahead;
   }
 
@@ -258,9 +329,13 @@ export class TrailWorld {
       : -this.referenceSpeed * this.between(0.6, 0.9);
   }
 
-  private timeAtLine(previous: number, distance: number, dt: number): number {
-    const share = distance > previous ? (this.goal - previous) / (distance - previous) : 1;
-    return this.timeS - dt * (1 - clamp(share, 0, 1));
+  private timeAtLine(previous: number, distance: number): number {
+    return this.timeAtShare(distance > previous ? (this.goal - previous) / (distance - previous) : 1);
+  }
+
+  /** The time a given share of the way through the current step. */
+  private timeAtShare(share: number): number {
+    return (this.steps - 1 + clamp(share, 0, 1)) * STEP_S;
   }
 
   private between(min: number, max: number): number {
@@ -280,6 +355,8 @@ export class TrailWorld {
       stamina01: 1,
       generation: 0,
       blockedS: 0,
+      effort: 0,
+      last: { distance, lane, generation: 0 },
       ahead: distance > 0,
     };
     this.runners.push(runner);
