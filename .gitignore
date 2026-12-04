@@ -2,3 +2,8 @@
 .env.*
 !.env.example
 .git-meta/
+node_modules/
+dist/
+public/mediapipe/wasm/
+recordings/
+corrida-*.json
