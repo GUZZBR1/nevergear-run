@@ -137,6 +137,8 @@ const SPEED_BY_CADENCE = [
   [137.5, 0.55],
   [200, 1],
 ] as const;
+/** After a jump the knee window needs about this long to show its rhythm again. */
+const JUMP_BRIDGE_MS = 1600;
 /** Short holes inside one stride do not reset the continuity clock used for measurement admission. */
 const SOMATIC_CONTINUITY_GAP_MS = 300;
 
@@ -212,6 +214,11 @@ export class CadenceTracker {
   private lastSomaticAt = Number.NEGATIVE_INFINITY;
   private suspended = false;
   private ranBeforeJump = false;
+  private lastRunSpm = 0;
+  private bridgeJump = false;
+  private bridgeUntil = Number.NEGATIVE_INFINITY;
+  /** Stands in for the pace after a jump, until the strides can be measured again. */
+  private paceBeforeJump = 0;
   /** Whether the last rise's time is trustworthy enough to measure an interval from. */
   private lastStepWitnessed = false;
 
@@ -221,8 +228,12 @@ export class CadenceTracker {
     // A crouch before takeoff can look like running for a moment; only an established run carries
     // through the jump. Decided once, when the jump is first seen.
     if (suspend && !this.suspended) {
-      this.ranBeforeJump = this.moving && nowMs - this.movingSince >= ESTABLISHED_RUN_MS;
+      // `movingSince` covers every source of a run: shoulder bounce, knees or gliding.
+      this.ranBeforeJump = nowMs - this.movingSince >= ESTABLISHED_RUN_MS;
+      // A run the shoulders never showed has no bounce window to carry it over the landing.
+      this.bridgeJump = this.ranBeforeJump && (!this.moving || nowMs < this.bridgeUntil);
       this.moving = this.ranBeforeJump;
+      this.paceBeforeJump = this.ranBeforeJump ? this.lastRunSpm : 0;
     }
     this.suspended = suspend;
     let bounceCandidate = false;
@@ -233,6 +244,7 @@ export class CadenceTracker {
     let kneeRunning = false;
     let kneeSpm = 0;
     if (suspend) {
+      if (this.bridgeJump) this.bridgeUntil = nowMs + JUMP_BRIDGE_MS;
       this.walk.reset();
       this.walking = false;
       this.verticalWindow = [];
@@ -365,7 +377,7 @@ export class CadenceTracker {
         this.kneeSince = undefined;
       }
 
-      const walk = this.walk.update(t, x, Number.isFinite(head) ? head : (left + right) / 2, width);
+      const walk = this.walk.update(t, x, head, width, (left + right) / 2);
       this.walking = walk.walking;
       if (walk.walking && walk.spm > 0) {
         const spm = Math.min(MAX_WALK_SPM, Math.max(MIN_WALK_SPM, walk.spm));
@@ -380,6 +392,8 @@ export class CadenceTracker {
       this.moving = this.bounce.isMoving(nowMs);
       this.walking = false;
     }
+    if (kneeRunning || glidingRun) this.bridgeUntil = Number.NEGATIVE_INFINITY;
+    else if (nowMs < this.bridgeUntil) this.moving = true;
     const activeRun = this.moving || kneeRunning || glidingRun;
     if (activeRun) {
       if (!Number.isFinite(this.somaticSince) || nowMs - this.lastSomaticAt > SOMATIC_CONTINUITY_GAP_MS)
@@ -460,7 +474,7 @@ export class CadenceTracker {
         ? 60_000 / median(this.intervals)
         : periodicSpm > 0
           ? periodicSpm
-          : DEFAULT_SPM
+          : this.paceBeforeJump || DEFAULT_SPM
       : kneeRunning
         ? kneeSpm
         : periodicSpm;
@@ -473,6 +487,10 @@ export class CadenceTracker {
       : kneeRunning
         ? 'knee'
         : 'periodic';
+    if (measurementSource !== 'assumed') {
+      this.lastRunSpm = cadenceSpm;
+      this.paceBeforeJump = 0;
+    }
     const measurementConfidence01 =
       measurementSource === 'stride'
         ? Math.min(0.8, 0.4 + this.intervals.length * 0.1)
@@ -519,5 +537,8 @@ export class CadenceTracker {
     this.somaticSince = Number.POSITIVE_INFINITY;
     this.lastSomaticAt = Number.NEGATIVE_INFINITY;
     this.suspended = this.ranBeforeJump = this.lastStepWitnessed = false;
+    this.lastRunSpm = this.paceBeforeJump = 0;
+    this.bridgeJump = false;
+    this.bridgeUntil = Number.NEGATIVE_INFINITY;
   }
 }

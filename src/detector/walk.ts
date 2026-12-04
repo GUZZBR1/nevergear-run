@@ -26,6 +26,8 @@ const MAX_GAP_CHANGE = 0.4;
  */
 const MAX_VERTICAL_SW = 0.045;
 const VERTICAL_WINDOW_MS = 1000;
+/** Share of the window the head must be readable in to be the one that is judged. */
+const MIN_HEAD_COVERAGE = 0.5;
 
 type Point = { t: number; x: number };
 
@@ -45,14 +47,17 @@ export class WalkDetector {
   private smooth?: Point;
   private lastGap?: number;
   private gaps: number[] = [];
-  private vertical: { t: number; y: number }[] = [];
+  private vertical: { t: number; head: number; shoulders: number }[] = [];
 
-  /** `x` is the shoulder midpoint and `y` the head (or shoulders), in the shoulder width's units. */
-  update(t: number, x: number, y: number, width: number): Walk {
-    this.vertical = [...this.vertical.filter((sample) => t - sample.t <= VERTICAL_WINDOW_MS), { t, y }];
-    const mean = this.vertical.reduce((sum, sample) => sum + sample.y, 0) / this.vertical.length;
-    const spread =
-      Math.sqrt(this.vertical.reduce((sum, sample) => sum + (sample.y - mean) ** 2, 0) / this.vertical.length) / width;
+  /** `x` is the shoulder midpoint, `head` may be NaN; all in the shoulder width's units. */
+  update(t: number, x: number, head: number, width: number, shoulders = head): Walk {
+    this.vertical = [...this.vertical.filter((sample) => t - sample.t <= VERTICAL_WINDOW_MS), { t, head, shoulders }];
+    // One landmark per window: mixing head and shoulder heights would read as bouncing.
+    const heads = this.vertical.map((sample) => sample.head).filter(Number.isFinite);
+    const heights =
+      heads.length >= this.vertical.length * MIN_HEAD_COVERAGE ? heads : this.vertical.map((sample) => sample.shoulders);
+    const mean = heights.reduce((sum, y) => sum + y, 0) / heights.length;
+    const spread = Math.sqrt(heights.reduce((sum, y) => sum + (y - mean) ** 2, 0) / heights.length) / width;
 
     const alpha = this.smooth ? 1 - Math.exp(-(t - this.smooth.t) / SMOOTHING_MS) : 1;
     x = (this.smooth?.x ?? x) + (x - (this.smooth?.x ?? x)) * alpha;

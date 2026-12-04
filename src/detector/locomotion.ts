@@ -403,7 +403,9 @@ export class LocomotionAnalyzer {
         return;
       }
       this.stillSince = undefined;
-      if (spm < RUN_EXIT_SPM) {
+      // Walking seen with no run left in the body ends the run even inside the cadence hysteresis band.
+      const onlyWalking = cadence.evidence.walking && !cadence.evidence.somatic;
+      if (spm < RUN_EXIT_SPM || onlyWalking) {
         this.belowRunSince ??= nowMs;
         if (nowMs - this.belowRunSince >= RUN_EXIT_HOLD_MS) this.setGait('walk');
       } else {

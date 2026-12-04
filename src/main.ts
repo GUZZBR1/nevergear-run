@@ -2,6 +2,7 @@ import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { framingAdvice, HeadWarning, type FramingAdvice } from './detector/framing.ts';
 import type { PoseSnapshot } from './detector/types.ts';
 import { RunPipeline } from './pipeline.ts';
+import { Recorder } from './recorder.ts';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>('video');
@@ -26,7 +27,16 @@ const MODEL =
 
 const pipeline = new RunPipeline();
 const head = new HeadWarning();
-let recording: { snapshot: PoseSnapshot }[] | undefined;
+let recording: Recorder | undefined;
+
+function download(file: Blob | undefined): void {
+  if (!file) return;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = `corrida-${label.value}-${Date.now()}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
 
 async function createLandmarker(): Promise<PoseLandmarker> {
   const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
@@ -101,7 +111,7 @@ function watch(landmarker: PoseLandmarker): void {
       frameWidth: video.videoWidth,
       frameHeight: video.videoHeight,
     };
-    recording?.push({ snapshot });
+    download(recording?.push(snapshot));
     show(snapshot);
   };
   video.requestVideoFrameCallback(onFrame);
@@ -130,17 +140,12 @@ start.addEventListener('click', async () => {
 
 record.addEventListener('click', () => {
   if (!recording) {
-    recording = [];
+    recording = new Recorder(label.value);
     record.textContent = 'Parar e baixar';
     label.disabled = true;
     return;
   }
-  const blob = new Blob([JSON.stringify({ label: label.value, frames: recording })], { type: 'application/json' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `corrida-${label.value}-${Date.now()}.json`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  download(recording.take());
   recording = undefined;
   record.textContent = 'Gravar';
   label.disabled = false;
