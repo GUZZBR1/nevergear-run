@@ -108,6 +108,20 @@ describe('jumps in a knee run under imperfect conditions', () => {
     expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThanOrEqual(3);
     expect(results.filter((r) => r.time > 4000 && r.controls.sprintSpeed01 === 0).map((r) => r.time)).toEqual([]);
   });
+
+  it('does not let airborne knee switches during ascent prolong a run across repeated hops', () => {
+    const results = drive((t) => {
+      if (t < 5000) return kneeRunWithJump(t);
+      const since = (t - 5000) % 1100;
+      const rise = since < 500 ? 0.12 * Math.sin((Math.PI * since) / 500) : 0;
+      const kneeLeft = since >= 25 && since <= 95 ? 0.12 : 0;
+      const kneeRight = since > 95 && since <= 165 ? 0.12 : 0;
+      const base = pose(t, { kneeLeft, kneeRight });
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+    }, 18_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
+    expect(results.filter((r) => r.time > 9000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
+  });
 });
 
 describe('hops after landing with one knee held up', () => {
