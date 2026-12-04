@@ -17,9 +17,8 @@ torcida. Tudo é ajustável em `TrailOptions`.
 - **Figurantes:** corredores no mesmo sentido e na contramão, reciclados perto do jogador.
   Quando `generation` muda, o NPC pulou de lugar.
 - **Torcida:** parada na beira, torce a menos de 25 m.
-- Na trilha estreita, um corredor na contramão pode sair um pouco da trilha (`lane` até ±2,5) para
-  dar passagem ao jogador, e para enquanto dois rivais se ultrapassam. O mapa precisa deixar esse
-  espaço na beirada.
+- Quem vem na contramão corre sempre na beirada (`lane` ±2,5, e até ±3,5 para desviar do jogador),
+  inclusive nos trechos estreitos. O mapa precisa deixar esse espaço dos dois lados.
 - O jogador nunca é bloqueado. Em trilha estreita, rivais fazem fila entre si.
 
 Balanceamento: `node --experimental-transform-types scripts/simulate-trail.ts`

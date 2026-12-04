@@ -332,3 +332,80 @@ describe('second review findings', () => {
     expect(world.standings()[0]!.finishS).toBeCloseTo(expected, 6);
   });
 });
+
+describe('third review findings', () => {
+  const paced = (name: string, pace: number, start = 1) => ({ ...rival('Lia'), name, pace, start, kick: 1, endurance: 100 });
+
+  it('lets a rival that runs freely again make room, though it was held before', () => {
+    // The leader starts slowly, then settles just above the middle runner, which stays right behind.
+    const world = make({
+      course: { ...flat, narrowAt: () => true },
+      goal: 600,
+      rivals: [paced('leader', 0.9, 0.7), paced('other', 0.3), paced('middle', 0.901), paced('fast', 1.2)],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    play(world, 120, 0);
+    const at = (name: string) => world.npcs.find((n) => n.name === name)!.distance;
+    expect(at('fast')).toBeGreaterThan(at('middle'));
+  });
+
+  it('serves a waiting follower as soon as the runner ahead is not being held', () => {
+    type Inner = { id: string; held: boolean; blockedS: number; distance: number; yieldingTo?: Inner; profile?: unknown; finishS?: number };
+    const unserved = new Set<string>();
+    const waiting = new Map<string, number>();
+    race(20, 2.8, (world, _events, timeS) => {
+      const rivals = (world as unknown as { runners: Inner[] }).runners.filter((r) => r.profile && r.finishS === undefined);
+      const busy = (r: Inner) => r.yieldingTo !== undefined || rivals.some((o) => o.yieldingTo === r);
+      for (const follower of rivals) {
+        if (!follower.held || follower.blockedS < 4.5 || busy(follower) || !hilly.narrowAt(follower.distance % 600)) continue;
+        const ahead = rivals
+          .filter((r) => r.distance > follower.distance && r.distance - follower.distance < 1.25)
+          .sort((a, b) => a.distance - b.distance)[0];
+        if (!ahead || ahead.held || busy(ahead)) continue;
+        // The request is made on the next step; only a wait that lasts is a runner being ignored.
+        const key = `${follower.id}>${ahead.id}`;
+        const seen = waiting.get(key);
+        if (seen === undefined || timeS - seen > 1) waiting.set(key, timeS);
+        else if (timeS - seen > 0.2) unserved.add(`${key}@${timeS.toFixed(1)}`);
+      }
+    });
+    expect([...unserved]).toEqual([]);
+  });
+
+  it('never leaves two rivals stuck side by side when the whole course is narrow', () => {
+    const world = new TrailWorld({ course: { ...hilly, narrowAt: () => true }, goal: 600 });
+    const since = new Map<string, number>();
+    const stuck = new Set<string>();
+    for (let frame = 1; frame <= 600 * 20; frame += 1) {
+      const timeS = frame / 20;
+      world.update(0.05, { distance: 2.8 * timeS, lane: 0, speed: 2.8 });
+      const rivals = world.npcs.filter((n) => n.role === 'rival' && n.finishS === undefined);
+      for (const a of rivals)
+        for (const b of rivals) {
+          if (a.id >= b.id) continue;
+          const key = `${a.id}/${b.id}`;
+          if (Math.abs(a.distance - b.distance) > 0.5 || timeS < 5) since.delete(key);
+          else if (timeS - (since.get(key) ?? since.set(key, timeS).get(key)!) > 20) stuck.add(key);
+        }
+    }
+    expect([...stuck]).toEqual([]);
+    expect(world.standings().every((e) => e.finishS !== undefined || e.id === 'player')).toBe(true);
+  }, 60_000);
+
+  it('keeps oncoming runners clear of rivals even when the whole course is narrow', () => {
+    const world = new TrailWorld({ course: { ...hilly, narrowAt: () => true }, goal: 600 });
+    let closest = Infinity;
+    for (let frame = 1; frame <= 200 * 20; frame += 1) {
+      world.update(0.05, { distance: (2.8 * frame) / 20, lane: 0, speed: 2.8 });
+      const npcs = world.npcs;
+      for (const coming of npcs.filter((n) => n.role === 'oncoming'))
+        for (const other of npcs.filter((n) => n.role === 'rival' || n.role === 'jogger'))
+          if (Math.abs(lapDelta(coming.distance, other.distance, 600)) < 0.5)
+            closest = Math.min(closest, Math.abs(coming.lane - other.lane));
+    }
+    expect(closest).toBeGreaterThanOrEqual(0.9);
+  }, 60_000);
+});
