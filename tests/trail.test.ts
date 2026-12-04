@@ -134,11 +134,16 @@ const hilly: Course = {
 };
 
 /** Runs the hilly race at a steady pace, handing every frame to `each`. */
-function race(fps: number, speed: number, each?: (world: TrailWorld, events: TrailEvent[], timeS: number) => void) {
+function race(
+  fps: number,
+  speed: number,
+  each?: (world: TrailWorld, events: TrailEvent[], timeS: number) => void,
+  lane = 0,
+) {
   const world = new TrailWorld({ course: hilly, goal: 600 });
   for (let frame = 1; frame <= 320 * fps; frame += 1) {
     const timeS = frame / fps;
-    const events = world.update(1 / fps, { distance: speed * timeS, lane: 0, speed });
+    const events = world.update(1 / fps, { distance: speed * timeS, lane, speed });
     each?.(world, events, timeS);
   }
   return world;
@@ -206,7 +211,7 @@ describe('review findings', () => {
     expect(passes).toBe(1);
   });
 
-  it('keeps room across the trail in every pass on the narrow part of the course', () => {
+  it.each([-0.5, 0, 0.5])('keeps room across the trail in every pass on the narrow part of the course (player at lane %f)', (lane) => {
     const before = new Map<string, number>();
     const tight: string[] = [];
     let passes = 0;
@@ -223,12 +228,12 @@ describe('review findings', () => {
           }
           before.set(key, gap);
         }
-    });
+    }, lane);
     expect(passes).toBeGreaterThan(0);
     expect(tight).toEqual([]);
   });
 
-  it('keeps runners going opposite ways apart', () => {
+  it.each([-0.5, 0, 0.5])('keeps runners going opposite ways apart (player at lane %f)', (lane) => {
     const hits: string[] = [];
     let meetings = 0;
     const appeared = new Map<string, { generation: number; timeS: number }>();
@@ -243,7 +248,7 @@ describe('review findings', () => {
             meetings += 1;
             if (Math.abs(coming.lane - other.lane) < 0.8) hits.push(`${coming.id}/${other.id}@${timeS.toFixed(1)}`);
           }
-    });
+    }, lane);
     expect(meetings).toBeGreaterThan(20);
     expect(hits).toEqual([]);
   });
@@ -260,16 +265,70 @@ describe('review findings', () => {
       catchUp: 0,
     });
     let held = 0;
-    let before = world.npcs[1]!.distance;
-    play(world, 6, 0, 0, () => {
+    // One frame per step: each frame draws exactly the movement the speed before it announced.
+    let before = world.npcs[1]!;
+    for (let i = 0; i < 120; i += 1) {
+      world.update(0.05, { distance: 0, lane: 0, speed: 0 });
       const npc = world.npcs[1]!;
-      const moved = (npc.distance - before) / 0.1;
-      if (moved < 0.35) {
-        held += 1;
-        expect(npc.speed).toBeLessThan(0.7);
-      }
-      before = npc.distance;
-    });
+      expect((npc.distance - before.distance) / 0.05).toBeCloseTo(before.speed, 6);
+      if (before.speed < 0.35) held += 1;
+      before = npc;
+    }
     expect(held).toBeGreaterThan(5);
+  });
+});
+
+describe('second review findings', () => {
+  const narrow = { ...flat, narrowAt: () => true };
+  const alone = (rivals: typeof RIVALS) =>
+    make({ course: narrow, rivals, joggers: 0, oncoming: 0, spectators: [], catchUp: 0 });
+
+  it('moves NPCs on every frame, not only on every simulation step', () => {
+    const world = make();
+    play(world, 5, 3);
+    let distance = 15;
+    let still = 0;
+    let before = world.npcs[0]!.distance;
+    for (let i = 0; i < 120; i += 1) {
+      distance += 3 / 60;
+      world.update(1 / 60, { distance, lane: 0, speed: 3 });
+      const now = world.npcs[0]!.distance;
+      if (now - before < 0.01) still += 1;
+      before = now;
+    }
+    expect(still).toBe(0);
+  });
+
+  it('lets a queue sort itself out when the middle runner both catches and is caught', () => {
+    const paced = (name: string, pace: number) => ({ ...rival('Lia'), name, pace, endurance: 100 });
+    // The grid puts the slowest in front and the fastest at the back, two of them in one lane.
+    const world = alone([paced('slow', 0.5), paced('middle', 0.8), paced('fast', 1.1)]);
+    play(world, 60, 0);
+    const [slow, middle, fast] = world.npcs.map((n) => n.distance);
+    expect(fast!).toBeGreaterThan(middle!);
+    expect(middle!).toBeGreaterThan(slow!);
+  });
+
+  it('never puts one runner in two passes at once', () => {
+    const doubled = new Set<string>();
+    race(30, 2.8, (world, _events, timeS) => {
+      const pairs = (world as unknown as { runners: { id: string; yieldingTo?: { id: string } }[] }).runners
+        .filter((r) => r.yieldingTo)
+        .flatMap((r) => [r.id, r.yieldingTo!.id]);
+      pairs.forEach((id, i) => {
+        if (pairs.indexOf(id) !== i) doubled.add(`${id}@${timeS.toFixed(1)}`);
+      });
+    });
+    expect([...doubled]).toEqual([]);
+  });
+
+  it('times the player at the line from the frames that straddle it', () => {
+    const world = make({ goal: 10, rivals: [], joggers: 0, oncoming: 0, spectators: [] });
+    world.update(1, { distance: 9, lane: 0, speed: 9 });
+    world.update(0.016, { distance: 9.001, lane: 0, speed: 0.1 });
+    const events = world.update(0.016, { distance: 10.001, lane: 0, speed: 60 });
+    const expected = 1.016 + 0.016 * 0.999;
+    expect(events).toContainEqual({ type: 'finish', id: 'player', timeS: expect.closeTo(expected, 6) });
+    expect(world.standings()[0]!.finishS).toBeCloseTo(expected, 6);
   });
 });
