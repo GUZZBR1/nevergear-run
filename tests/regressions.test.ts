@@ -80,6 +80,49 @@ describe('a run followed by hops', () => {
   });
 });
 
+/** Knee run with a hop at each of `jumps`; the legs keep alternating between hops. */
+function kneeRunWithHops(t: number, jumps: readonly number[], cycle: number) {
+  const start = jumps.find((at) => t > at && t < at + 500);
+  const lift = start === undefined ? 0.12 * Math.sin((2 * Math.PI * t) / cycle) : 0;
+  const rise = start === undefined ? 0 : 0.12 * Math.sin((Math.PI * (t - start)) / 500);
+  const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+  return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+}
+
+describe('jumps in a knee run under imperfect conditions', () => {
+  it.each([5247, 5379, 5511, 5676])('survives losing the pose frame at %i ms, in the air', (dropped) => {
+    const results = drive((t) => {
+      const frame = kneeRunWithJump(t);
+      return t === dropped ? { ...frame, landmarks: [], worldLandmarks: [] } : frame;
+    }, 9000);
+    expect(results.filter((r) => r.time > 4000 && r.controls.sprintSpeed01 === 0).map((r) => r.time)).toEqual([]);
+  });
+
+  it.each([
+    [480, 1100],
+    [480, 1300],
+    [800, 1300],
+  ])('keeps running through repeated hops with steps between (cycle %i ms, every %i ms)', (cycle, every) => {
+    const jumps = [0, 1, 2, 3].map((n) => 5000 + n * every);
+    const results = drive((t) => kneeRunWithHops(t, jumps, cycle), 12_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThanOrEqual(3);
+    expect(results.filter((r) => r.time > 4000 && r.controls.sprintSpeed01 === 0).map((r) => r.time)).toEqual([]);
+  });
+});
+
+describe('hops after landing with one knee held up', () => {
+  it('does not count a knee that never alternates as strides', () => {
+    const results = drive((t) => {
+      if (t < 5000) return kneeRunWithJump(t);
+      const since = (t - 5000) % 1100;
+      const rise = since < 500 ? 0.12 * Math.sin((Math.PI * since) / 500) : 0;
+      const base = pose(t, { kneeLeft: since < 500 ? 0 : 0.12 });
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+    }, 18_000);
+    expect(results.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
+  });
+});
+
 describe('walking with a flickering head', () => {
   it.each([0.7, 0.4, 'flicker'] as const)('registers steady sway with head confidence %s', (head) => {
     let n = 0;

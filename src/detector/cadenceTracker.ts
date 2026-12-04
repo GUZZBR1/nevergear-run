@@ -139,6 +139,11 @@ const SPEED_BY_CADENCE = [
 ] as const;
 /** After a jump the knee window needs about this long to show its rhythm again. */
 const JUMP_BRIDGE_MS = 1600;
+/**
+ * Clear readings, with each knee leading at least once, that count as alternating. Hops 1.1 s apart
+ * leave under 300 ms between the end of one flight and the next takeoff.
+ */
+const BRIDGE_KNEE_FRAMES = 3;
 /** Short holes inside one stride do not reset the continuity clock used for measurement admission. */
 const SOMATIC_CONTINUITY_GAP_MS = 300;
 
@@ -218,6 +223,9 @@ export class CadenceTracker {
   private bridgeJump = false;
   /** Whether strides were measured since the last jump. */
   private stridesSinceJump = false;
+  /** Frames since the last jump with one knee, or the other, clearly higher. */
+  private kneeUp = 0;
+  private kneeDown = 0;
   private bridgeUntil = Number.NEGATIVE_INFINITY;
   /** Stands in for the pace after a jump, until the strides can be measured again. */
   private paceBeforeJump = 0;
@@ -225,7 +233,7 @@ export class CadenceTracker {
   private lastStepWitnessed = false;
 
   /** `suspend` (a jump in flight) holds the current verdict and ignores the airborne samples. */
-  update(sample: TorsoVerticalSample | undefined, nowMs: number, suspend = false): CadenceResult {
+  update(sample: TorsoVerticalSample | undefined, nowMs: number, suspend = false, landed = false): CadenceResult {
     let step: 'left' | 'right' | undefined;
     // A crouch before takeoff can look like running for a moment; only an established run carries
     // through the jump. Decided once, when the jump is first seen.
@@ -235,6 +243,7 @@ export class CadenceTracker {
       // without a single stride would keep it alive forever.
       this.ranBeforeJump = this.stridesSinceJump && nowMs - this.movingSince >= ESTABLISHED_RUN_MS;
       this.stridesSinceJump = false;
+      this.kneeUp = this.kneeDown = 0;
       if (!this.ranBeforeJump) this.bridgeUntil = Number.NEGATIVE_INFINITY;
       // A run the shoulders never showed has no bounce window to carry it over the landing.
       this.bridgeJump = this.ranBeforeJump && (!this.moving || nowMs < this.bridgeUntil);
@@ -260,6 +269,16 @@ export class CadenceTracker {
       this.kneeSince = undefined;
       this.kneeAt = Number.NEGATIVE_INFINITY;
       this.bounce.forgetJump(nowMs, this.ranBeforeJump);
+    }
+    // Another hop can come before the knee window can judge a rhythm again. While a jump is being
+    // bridged, each knee clearly leading in turn is already proof of strides. Feet back on the
+    // ground count even before the flight's lockout ends; samples in the air never do.
+    if (sample && (!suspend || landed) && nowMs < this.bridgeUntil) {
+      const lead = sample.shoulders.kneeDelta / sample.shoulders.width;
+      if (lead >= KNEE_MIN_SPREAD_SW) this.kneeUp += 1;
+      else if (lead <= -KNEE_MIN_SPREAD_SW) this.kneeDown += 1;
+      if (this.kneeUp && this.kneeDown && this.kneeUp + this.kneeDown >= BRIDGE_KNEE_FRAMES)
+        this.stridesSinceJump = true;
     }
     if (sample && !suspend) {
       const t = sample.timestampMs;
@@ -548,6 +567,7 @@ export class CadenceTracker {
     this.suspended = this.ranBeforeJump = this.lastStepWitnessed = false;
     this.lastRunSpm = this.paceBeforeJump = 0;
     this.bridgeJump = this.stridesSinceJump = false;
+    this.kneeUp = this.kneeDown = 0;
     this.bridgeUntil = Number.NEGATIVE_INFINITY;
   }
 }

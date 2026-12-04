@@ -132,9 +132,10 @@ export class LocomotionAnalyzer {
     snapshot: PoseSnapshot,
     nowMs: number,
     suspend = false,
+    landed = false,
   ): { cadence: CadenceResult; measurement: CadenceResult; reading: LocomotionReading } {
     if (sample) this.lastMeasuredAtMs = sample.timestampMs;
-    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend);
+    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend, landed);
     const armCadence = this.armCadenceTracker.update(snapshot, nowMs);
     const cadence = this.fuseCadence(torsoCadence, armCadence, nowMs, sample !== undefined);
     const measurementAgeMs =

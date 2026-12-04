@@ -58,7 +58,13 @@ export class RunPipeline {
     if (sample) {
       this.missingSince = undefined;
       const jumped = this.jump.update(sample);
-      const { cadence, reading } = this.analyzer.update(sample, current, now, this.jump.suppressesCadence);
+      const { cadence, reading } = this.analyzer.update(
+        sample,
+        current,
+        now,
+        this.jump.suppressesCadence(now),
+        this.jump.hasLanded,
+      );
       this.coast =
         cadence.speed01 > 0
           ? { speed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, measuredAt: now }
@@ -75,7 +81,7 @@ export class RunPipeline {
     this.missingSince ??= now;
     const lost = tracking.state === 'lost' || now - this.missingSince >= LOST_AFTER_MS;
     const state: TrackingState = lost ? 'lost' : 'degraded';
-    const locomotion = this.analyzer.update(undefined, current, now).reading;
+    const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
     const controls = { ...this.coasted(now), trackingState: state };
     if (lost) this.forget();
     return { controls, locomotion, events };

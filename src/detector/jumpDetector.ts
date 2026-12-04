@@ -37,8 +37,14 @@ export class JumpDetector {
   /** How high the last jump went above the ground. */
   private height = 0;
 
-  get suppressesCadence(): boolean {
-    return this.now - this.lastJumpAt < AIRBORNE_MS;
+  /** Judged by the clock, so a frame without a torso does not end the flight. */
+  suppressesCadence(nowMs: number): boolean {
+    return nowMs - this.lastJumpAt < AIRBORNE_MS;
+  }
+
+  /** Whether the shoulders have come back down since the last jump. */
+  get hasLanded(): boolean {
+    return this.landed;
   }
 
   update(sample: TorsoVerticalSample): boolean {
