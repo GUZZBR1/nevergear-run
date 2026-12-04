@@ -1,6 +1,7 @@
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import type { PoseLandmarker } from '@mediapipe/tasks-vision';
 import { framingAdvice, HeadWarning, type FramingAdvice } from './detector/framing.ts';
 import type { PoseSnapshot } from './detector/types.ts';
+import { createPoseLandmarker } from './landmarker.ts';
 import { RunPipeline } from './pipeline.ts';
 import { Recorder } from './recorder.ts';
 
@@ -50,20 +51,6 @@ function offer(file: Blob | undefined): void {
 addEventListener('beforeunload', (event) => {
   if (recording || parts > 0) event.preventDefault();
 });
-
-async function createLandmarker(): Promise<PoseLandmarker> {
-  const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
-  const create = (delegate: 'GPU' | 'CPU') =>
-    PoseLandmarker.createFromOptions(vision, {
-      baseOptions: { modelAssetPath: `/mediapipe/models/${MODEL}`, delegate },
-      runningMode: 'VIDEO',
-      numPoses: 1,
-      minPoseDetectionConfidence: 0.5,
-      minPosePresenceConfidence: 0.38,
-      minTrackingConfidence: 0.38,
-    });
-  return create('GPU').catch(() => create('CPU'));
-}
 
 function draw(snapshot: PoseSnapshot): void {
   const context = overlay.getContext('2d')!;
@@ -140,7 +127,7 @@ start.addEventListener('click', async () => {
     });
     video.srcObject = stream;
     await video.play();
-    watch(await createLandmarker());
+    watch(await createPoseLandmarker(`/mediapipe/models/${MODEL}`));
     start.textContent = 'Câmera ligada';
     record.disabled = false;
   } catch (error) {
