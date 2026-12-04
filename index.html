@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- MediaPipe reports usage metrics to Google; this keeps every request on this server. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Detector de corrida</title>
+    <style>
+      body { margin: 0; padding: 16px; font: 16px system-ui, sans-serif; background: #111; color: #eee; }
+      main { max-width: 800px; margin: auto; }
+      .stage { position: relative; transform: scaleX(-1); background: #000; }
+      video, canvas { display: block; width: 100%; }
+      canvas { position: absolute; inset: 0; height: 100%; }
+      #state { font-size: 48px; font-weight: 700; margin: 12px 0 0; }
+      #state[data-gait='run'] { color: #5f5; }
+      #state[data-gait='walk'] { color: #fd5; }
+      a { color: #8cf; }
+      #advice { color: #fa6; min-height: 1.4em; }
+      button, select { font: inherit; padding: 6px 12px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><button id="start">Ligar câmera</button></p>
+      <div class="stage"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+      <p id="state">—</p>
+      <p id="numbers"></p>
+      <p id="advice" role="status"></p>
+      <p>
+        <label>Gravar como
+          <select id="label">
+            <option>parado</option><option>bracos</option><option>andando</option>
+            <option>correndo</option><option>pulando</option>
+          </select>
+        </label>
+        <button id="record" disabled>Gravar</button>
+      </p>
+      <ul id="files"></ul>
+      <p><small>O vídeo não sai do seu computador. A gravação salva só os pontos do corpo.</small></p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
