@@ -10,8 +10,8 @@ npm test
 npm run replay -- gravacao.json
 ```
 
-`?model=lite` usa o modelo menor. Gravações longas são baixadas em partes de uns 100 MB;
-o `replay` trata cada parte como uma gravação separada.
+`?model=lite` usa o modelo menor. Gravações longas são divididas em partes de uns 100 MB, cada uma com um link para baixar
+(elas somem se a página for fechada); o `replay` trata cada parte como uma gravação separada.
 
 O MediaPipe tenta enviar métricas de uso ao Google; a política `connect-src 'self'` em
 `index.html` bloqueia esse envio.

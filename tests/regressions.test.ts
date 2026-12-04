@@ -47,6 +47,39 @@ describe('jump in a run seen only in the knees', () => {
   });
 });
 
+describe('a run followed by hops', () => {
+  it('does not let one carried-over run justify the next hop', () => {
+    const results = drive((t) => {
+      if (t < 5000) return kneeRunWithJump(t);
+      const since = (t - 5000) % 800;
+      const rise = since < 500 ? 0.12 * Math.sin((Math.PI * since) / 500) : 0;
+      const base = pose(t);
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+    }, 18_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
+    expect(results.filter((r) => r.time > 9000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
+  });
+
+  it('does not hand the pace from before a jump to a later run', () => {
+    const results = drive((t) => {
+      // A fast run seen in the knees, a hop, a long rest, then a slow run seen in the shoulders.
+      if (t < 5000) {
+        const lift = 0.12 * Math.sin((2 * Math.PI * t) / 480);
+        const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+        return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 })) };
+      }
+      if (t < 5500) return poseWithHipBounce(t, 0.1 - 0.12 * Math.sin((Math.PI * (t - 5000)) / 500));
+      const bounce = t < 11_000 ? 0 : 0.016 * Math.sin((2 * Math.PI * t * 135) / 60_000);
+      return poseWithHipBounce(t, 0.1 + bounce);
+    }, 16_000);
+    expect(results.some((r) => r.events.some((e) => e.type === 'jump'))).toBe(true);
+    expect(Math.max(...results.filter((r) => r.time < 5000).map((r) => r.controls.cadenceSpm))).toBeGreaterThan(220);
+    const resumed = results.filter((r) => r.time > 11_000);
+    expect(resumed.some((r) => r.controls.sprintSpeed01 > 0)).toBe(true);
+    expect(Math.max(...resumed.map((r) => r.controls.cadenceSpm))).toBeLessThan(190);
+  });
+});
+
 describe('walking with a flickering head', () => {
   it.each([0.7, 0.4, 'flicker'] as const)('registers steady sway with head confidence %s', (head) => {
     let n = 0;

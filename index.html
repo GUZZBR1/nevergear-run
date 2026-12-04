@@ -15,6 +15,7 @@
       #state { font-size: 48px; font-weight: 700; margin: 12px 0 0; }
       #state[data-gait='run'] { color: #5f5; }
       #state[data-gait='walk'] { color: #fd5; }
+      a { color: #8cf; }
       #advice { color: #fa6; min-height: 1.4em; }
       button, select { font: inherit; padding: 6px 12px; }
     </style>
@@ -35,6 +36,7 @@
         </label>
         <button id="record" disabled>Gravar</button>
       </p>
+      <ul id="files"></ul>
       <p><small>O vídeo não sai do seu computador. A gravação salva só os pontos do corpo.</small></p>
     </main>
     <script type="module" src="/src/main.ts"></script>

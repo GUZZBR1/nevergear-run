@@ -216,6 +216,8 @@ export class CadenceTracker {
   private ranBeforeJump = false;
   private lastRunSpm = 0;
   private bridgeJump = false;
+  /** Whether strides were measured since the last jump. */
+  private stridesSinceJump = false;
   private bridgeUntil = Number.NEGATIVE_INFINITY;
   /** Stands in for the pace after a jump, until the strides can be measured again. */
   private paceBeforeJump = 0;
@@ -229,7 +231,11 @@ export class CadenceTracker {
     // through the jump. Decided once, when the jump is first seen.
     if (suspend && !this.suspended) {
       // `movingSince` covers every source of a run: shoulder bounce, knees or gliding.
-      this.ranBeforeJump = nowMs - this.movingSince >= ESTABLISHED_RUN_MS;
+      // A run that only the previous jump carried here cannot be carried again: otherwise hopping
+      // without a single stride would keep it alive forever.
+      this.ranBeforeJump = this.stridesSinceJump && nowMs - this.movingSince >= ESTABLISHED_RUN_MS;
+      this.stridesSinceJump = false;
+      if (!this.ranBeforeJump) this.bridgeUntil = Number.NEGATIVE_INFINITY;
       // A run the shoulders never showed has no bounce window to carry it over the landing.
       this.bridgeJump = this.ranBeforeJump && (!this.moving || nowMs < this.bridgeUntil);
       this.moving = this.ranBeforeJump;
@@ -392,6 +398,7 @@ export class CadenceTracker {
       this.moving = this.bounce.isMoving(nowMs);
       this.walking = false;
     }
+    if (bounceCandidate || kneeRunning || glidingRun) this.stridesSinceJump = true;
     if (kneeRunning || glidingRun) this.bridgeUntil = Number.NEGATIVE_INFINITY;
     else if (nowMs < this.bridgeUntil) this.moving = true;
     const activeRun = this.moving || kneeRunning || glidingRun;
@@ -458,6 +465,8 @@ export class CadenceTracker {
       lastStrideAtMs: this.lastStrideAt,
     };
     if (!activeRun) {
+      // The run is over, unless a jump is only interrupting it: its pace says nothing about the next.
+      if (!suspend && nowMs >= this.bridgeUntil) this.lastRunSpm = this.paceBeforeJump = 0;
       const cadenceSpm = this.walking ? this.walkSpm : 0;
       return {
         cadenceSpm,
@@ -538,7 +547,7 @@ export class CadenceTracker {
     this.lastSomaticAt = Number.NEGATIVE_INFINITY;
     this.suspended = this.ranBeforeJump = this.lastStepWitnessed = false;
     this.lastRunSpm = this.paceBeforeJump = 0;
-    this.bridgeJump = false;
+    this.bridgeJump = this.stridesSinceJump = false;
     this.bridgeUntil = Number.NEGATIVE_INFINITY;
   }
 }

@@ -29,14 +29,27 @@ const pipeline = new RunPipeline();
 const head = new HeadWarning();
 let recording: Recorder | undefined;
 
-function download(file: Blob | undefined): void {
+let parts = 0;
+
+/**
+ * Lists a finished file as a link. The browser can silently refuse a download the page starts by
+ * itself, so each one waits for a click and stays available for another try.
+ */
+function offer(file: Blob | undefined): void {
   if (!file) return;
   const link = document.createElement('a');
   link.href = URL.createObjectURL(file);
   link.download = `corrida-${label.value}-${Date.now()}.json`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  link.textContent = `Baixar parte ${++parts}: ${label.value} (${(file.size / 1e6).toFixed(1)} MB)`;
+  const item = document.createElement('li');
+  item.append(link);
+  element('files').append(item);
 }
+
+// The recordings live only in this page.
+addEventListener('beforeunload', (event) => {
+  if (recording || parts > 0) event.preventDefault();
+});
 
 async function createLandmarker(): Promise<PoseLandmarker> {
   const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
@@ -111,7 +124,7 @@ function watch(landmarker: PoseLandmarker): void {
       frameWidth: video.videoWidth,
       frameHeight: video.videoHeight,
     };
-    download(recording?.push(snapshot));
+    offer(recording?.push(snapshot));
     show(snapshot);
   };
   video.requestVideoFrameCallback(onFrame);
@@ -141,11 +154,11 @@ start.addEventListener('click', async () => {
 record.addEventListener('click', () => {
   if (!recording) {
     recording = new Recorder(label.value);
-    record.textContent = 'Parar e baixar';
+    record.textContent = 'Parar';
     label.disabled = true;
     return;
   }
-  download(recording.take());
+  offer(recording.take());
   recording = undefined;
   record.textContent = 'Gravar';
   label.disabled = false;
