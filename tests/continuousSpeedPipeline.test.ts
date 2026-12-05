@@ -102,4 +102,40 @@ describe('continuous speed in the run pipeline', () => {
     expect(maxSmoothedSpeed).toBeLessThan(0.1);
   });
 
+  it.each([
+    [160, 3],
+    [160, 5],
+    [260, 15],
+  ])('keeps continuous speed when every few frames a %i ms gap recurs (one in %i)', (gapMs, every) => {
+    const pipeline = new RunPipeline();
+    const speeds: number[] = [];
+    for (let t = 0, frame = 1; t <= 9000; t += frame++ % every === 0 ? gapMs : 33) {
+      const result = pipeline.update(runningFrame(t));
+      if (t >= 3000) speeds.push(result.continuous.smoothedSpeedMps);
+    }
+
+    expect(Math.min(...speeds)).toBeGreaterThan(2);
+  });
+
+  it.each([200, 260])('keeps continuous speed through a single %i ms camera hitch', (gapMs) => {
+    const pipeline = new RunPipeline();
+    const speeds: number[] = [];
+    for (let t = 0; t <= 8000; t += t === 4983 ? gapMs : 33) {
+      const result = pipeline.update(runningFrame(t));
+      if (t >= 3000) speeds.push(result.continuous.smoothedSpeedMps);
+    }
+
+    expect(Math.min(...speeds)).toBeGreaterThan(2);
+  });
+
+  it.each([160, 260, 340])('still stops promptly when a %i ms camera hitch hides the end of a run', (gapMs) => {
+    const pipeline = new RunPipeline();
+    let stoppedAt: number | undefined;
+    for (let t = 0; t <= 7000; t += t === 4983 ? gapMs : 33) {
+      const result = pipeline.update(t <= 4983 ? runningFrame(t) : poseWithHipBounce(t, 0));
+      if (t > 4983 && result.continuous.smoothedSpeedMps < 0.1) stoppedAt ??= t;
+    }
+
+    expect(stoppedAt! - 4983).toBeLessThanOrEqual(1100);
+  });
 });

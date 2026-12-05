@@ -33,6 +33,10 @@ const INTENSITY_FULL_ACCELERATION = 5;
 const BASELINE_TAU_S = 2.5;
 const MAX_BASELINE_STEP_MS = 250;
 const MAX_DERIVATIVE_GAP_MS = 150;
+/** Longest camera hitch masked out of the history; a longer one starts the measurement over. */
+const MAX_CAMERA_HITCH_MS = 280;
+/** Longest frame interval still bridged by a straight line, enough for a camera at 6 fps. */
+const MAX_INTERP_GAP_MS = 180;
 const MIN_HARMONIC_WINDOW_MS = 350;
 const MAX_HARMONIC_WINDOW_MS = 1200;
 const MIN_HARMONIC_SAMPLES = 4;
@@ -124,7 +128,14 @@ function harmonicRms(
   windowMs: number,
   frequencyHz: number,
 ): number {
-  const window = entries.filter((entry) => nowMs - entry.t <= windowMs);
+  // A camera hitch holds no evidence, so the window reaches back past the longest one inside it.
+  let hitchMs = 0;
+  for (let i = entries.length - 1; i > 0 && nowMs - entries[i]!.t <= windowMs; i -= 1) {
+    const gapMs = entries[i]!.t - entries[i - 1]!.t;
+    if (gapMs > MAX_DERIVATIVE_GAP_MS && gapMs <= MAX_CAMERA_HITCH_MS) hitchMs = Math.max(hitchMs, gapMs);
+  }
+  const reachMs = windowMs + hitchMs;
+  const window = entries.filter((entry) => nowMs - entry.t <= reachMs);
   if (window.length < MIN_HARMONIC_SAMPLES || frequencyHz <= 0) return 0;
   const first = window[0]!;
   const last = window[window.length - 1]!;
@@ -306,10 +317,10 @@ export class ContinuousSpeedEstimator {
     const periodicity = analyzePeriodicity(this.verticalHistory, MIN_PERIOD_MS, MAX_PERIOD_MS, {
       windowMs: HISTORY_MS,
       minSpanMs: 1200,
-      maxGapMs: memoryForGap ? 700 : 250,
+      maxGapMs: memoryForGap ? 700 : MAX_CAMERA_HITCH_MS,
       minObservedCoverage: PERIODICITY_MIN_OBSERVED_COVERAGE,
       minPairCoverage: PERIODICITY_MIN_PAIR_COVERAGE,
-      interpGapMs: 150,
+      interpGapMs: MAX_INTERP_GAP_MS,
       stepMs: 25,
       maxLagMs: MAX_PERIOD_MS,
       minTrough: -0.2,

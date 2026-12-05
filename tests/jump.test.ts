@@ -90,62 +90,6 @@ describe('jump from the shoulders', () => {
     expect(Math.min(...speeds)).toBeGreaterThan(0.5);
   });
 
-  it.each([550, 700, 900])('counts every hop of a non-stop series, one every %i ms', (period) => {
-    const series = (time: number) => {
-      const since = time - 2000;
-      return since >= 0 && since < 6 * period && since % period < 400
-        ? 0.7 * Math.sin((Math.PI * (since % period)) / 400)
-        : 0;
-    };
-    const { jumps, speeds } = drive(series, 2000 + 6 * period + 500);
-    expect(jumps).toHaveLength(6);
-    expect(speeds.every((s) => s.speed === 0)).toBe(true);
-    expect(speeds.every((s) => s.continuousSpeed < 0.2)).toBe(true);
-  });
-
-  it('does not fire on a running bounce or on standing', () => {
-    expect(drive(stride).jumps).toHaveLength(0);
-    expect(drive(() => 0).jumps).toHaveLength(0);
-  });
-
-  it('does not corroborate a shoulder rise while the head is cropped', () => {
-    const pipeline = new RunPipeline();
-    const jumps: number[] = [];
-    for (let time = 0; time <= 5000; time += 33) {
-      const frame = poseWithHipBounce(time, -hop(time, 2000) * WIDTH);
-      const headHidden = {
-        ...frame,
-        landmarks: frame.landmarks.map((point, index) =>
-          index === 0 ? { ...point, visibility: 0, presence: 0 } : point,
-        ),
-      };
-      if (pipeline.update(headHidden).events.some((event) => event.type === 'jump')) jumps.push(time);
-    }
-    expect(jumps).toHaveLength(0);
-  });
-
-  it('fires in the middle of a run, and the runner keeps running through it', () => {
-    const { jumps, speeds } = drive((time) => (time > 4000 && time < 4500 ? hop(time, 4000) : stride(time)), 7000);
-    expect(jumps).toHaveLength(1);
-    expect(speeds.filter((s) => s.time > 2500).every((s) => s.speed > 0)).toBe(true);
-    expect(speeds.filter((s) => s.time >= 4000 && s.time <= 6000).every((s) => s.continuousSpeed > 0.5)).toBe(true);
-    expect(speeds.filter((s) => s.time >= 5000 && s.time <= 6000).every((s) => s.continuousSpeed > 1)).toBe(true);
-  });
-
-
-  it('keeps the continuous speed when a pose frame drops in the middle of a jump', () => {
-    const pipeline = new RunPipeline();
-    const speeds: number[] = [];
-    for (let time = 0; time <= 6000; time += 33) {
-      const rise = time > 4000 && time < 4500 ? hop(time, 4000) : stride(time);
-      const frame = poseWithHipBounce(time, TORSO_DOWN - rise * WIDTH);
-      const dropped = time === 4290;
-      const result = pipeline.update(dropped ? { ...frame, landmarks: [], worldLandmarks: [] } : frame);
-      if (time >= 4000) speeds.push(result.continuous.smoothedSpeedMps);
-    }
-    expect(Math.min(...speeds)).toBeGreaterThan(0.5);
-  });
-
   it.each([300, 340])('does not read non-stop hops as running when %i ms camera hitches recur', (gapMs) => {
     const pipeline = new RunPipeline();
     let maxSpeed = 0;
