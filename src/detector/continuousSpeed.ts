@@ -1,3 +1,4 @@
+import { median } from './math.ts';
 import { analyzePeriodicity, type TimedValue } from './periodicity.ts';
 import type { TorsoVerticalSample } from './torsoVertical.ts';
 
@@ -45,6 +46,19 @@ const PERIODICITY_MIN_OBSERVED_COVERAGE = 0.5;
 const PERIODICITY_MIN_PAIR_COVERAGE = 0.25;
 const FREQUENCY_MEMORY_MS = 1500;
 const MAX_JUMP_BRIDGE_MS = 700;
+/** From takeoff: the longest the pre-jump speed stands in while the history refills after a landing. */
+const MAX_JUMP_HOLD_MS = 1100;
+/** A jump is recognized after takeoff, when the ascent may already have spoilt the measurement. */
+const JUMP_RECOGNITION_MS = 250;
+/** Above this frame interval, straight chords between samples start to bend a sprint's period. */
+const SPARSE_INTERVAL_MS = 60;
+const MIN_SPRINT_HZ = 3;
+/** Cycles per frame beyond which a sampled oscillation cannot be told apart from its alias. */
+const MAX_CYCLES_PER_FRAME = 0.47;
+const SPRINT_SEARCH_STEP_HZ = 0.02;
+const MIN_SPRINT_FIT_R2 = 0.9;
+const MIN_SPRINT_SAMPLES = 10;
+const MIN_SPRINT_SPAN_MS = 1200;
 
 interface Evidence {
   frequencyHz: number;
@@ -57,6 +71,11 @@ interface Evidence {
   movementAmplitudeRms: number;
   speedMps: number;
   confidence01: number;
+}
+
+interface Measurement extends Evidence {
+  /** Whether the recent samples sufficed to measure an amplitude at all. */
+  covered: boolean;
 }
 
 function clamp01(value: number): number {
@@ -121,29 +140,9 @@ function frobeniusCondition3(matrix: readonly (readonly number[])[]): number | u
   return matrixNorm * inverseNorm;
 }
 
-/** Least-squares displacement RMS at one frequency; the intercept keeps posture out of the fit. */
-function harmonicRms(
-  entries: readonly TimedValue[],
-  nowMs: number,
-  windowMs: number,
-  frequencyHz: number,
-): number {
-  // A camera hitch holds no evidence, so the window reaches back past the longest one inside it.
-  let hitchMs = 0;
-  for (let i = entries.length - 1; i > 0 && nowMs - entries[i]!.t <= windowMs; i -= 1) {
-    const gapMs = entries[i]!.t - entries[i - 1]!.t;
-    if (gapMs > MAX_DERIVATIVE_GAP_MS && gapMs <= MAX_CAMERA_HITCH_MS) hitchMs = Math.max(hitchMs, gapMs);
-  }
-  const reachMs = windowMs + hitchMs;
-  const window = entries.filter((entry) => nowMs - entry.t <= reachMs);
-  if (window.length < MIN_HARMONIC_SAMPLES || frequencyHz <= 0) return 0;
-  const first = window[0]!;
-  const last = window[window.length - 1]!;
-  const periodMs = 1000 / frequencyHz;
-  const spanMs = last.t - first.t;
-  if (spanMs < Math.min(windowMs * 0.65, periodMs * 0.7)) return 0;
-
-  const originMs = (first.t + last.t) / 2;
+/** Least-squares sinusoid at one frequency; the intercept keeps posture out of the fit. */
+function harmonicFit(window: readonly TimedValue[], frequencyHz: number): { rms: number; r2: number } | undefined {
+  const originMs = (window[0]!.t + window[window.length - 1]!.t) / 2;
   let n = 0;
   let sumC = 0;
   let sumS = 0;
@@ -153,6 +152,7 @@ function harmonicRms(
   let sumY = 0;
   let sumCY = 0;
   let sumSY = 0;
+  let sumYY = 0;
   for (const entry of window) {
     const phase = (2 * Math.PI * frequencyHz * (entry.t - originMs)) / 1000;
     const cosine = Math.cos(phase);
@@ -167,6 +167,7 @@ function harmonicRms(
     sumY += value;
     sumCY += cosine * value;
     sumSY += sine * value;
+    sumYY += value * value;
   }
   const normal = [
     [n, sumC, sumS],
@@ -174,10 +175,54 @@ function harmonicRms(
     [sumS, sumCS, sumSS],
   ];
   const condition = frobeniusCondition3(normal);
-  if (condition === undefined || condition > MAX_HARMONIC_CONDITION) return 0;
+  if (condition === undefined || condition > MAX_HARMONIC_CONDITION) return undefined;
   const fit = solve3(normal, [sumY, sumCY, sumSY]);
-  if (!fit) return 0;
-  return Math.hypot(fit[1]!, fit[2]!) / Math.SQRT2;
+  if (!fit) return undefined;
+  const total = sumYY - (sumY * sumY) / n;
+  const residual = sumYY - fit[0]! * sumY - fit[1]! * sumCY - fit[2]! * sumSY;
+  return { rms: Math.hypot(fit[1]!, fit[2]!) / Math.SQRT2, r2: total > 1e-12 ? 1 - residual / total : 0 };
+}
+
+/** Displacement RMS over the recent window, or undefined when it holds too little to tell. */
+function harmonicRms(
+  entries: readonly TimedValue[],
+  nowMs: number,
+  windowMs: number,
+  frequencyHz: number,
+): number | undefined {
+  // A camera hitch holds no evidence, so the window reaches back past the longest one inside it.
+  let hitchMs = 0;
+  for (let i = entries.length - 1; i > 0 && nowMs - entries[i]!.t <= windowMs; i -= 1) {
+    const gapMs = entries[i]!.t - entries[i - 1]!.t;
+    if (gapMs > MAX_DERIVATIVE_GAP_MS && gapMs <= MAX_CAMERA_HITCH_MS) hitchMs = Math.max(hitchMs, gapMs);
+  }
+  const reachMs = windowMs + hitchMs;
+  const window = entries.filter((entry) => nowMs - entry.t <= reachMs);
+  if (window.length < MIN_HARMONIC_SAMPLES || frequencyHz <= 0) return undefined;
+  const periodMs = 1000 / frequencyHz;
+  const spanMs = window[window.length - 1]!.t - window[0]!.t;
+  if (spanMs < Math.min(windowMs * 0.65, periodMs * 0.7)) return undefined;
+  return harmonicFit(window, frequencyHz)?.rms;
+}
+
+/**
+ * A sprint on a slow camera, fitted to the observed timestamps: a single sinusoid has to explain
+ * the whole history, so every cycle in it repeats. Silent on faster cameras.
+ */
+function sparseSprint(entries: readonly TimedValue[]): { frequencyHz: number; r2: number } | undefined {
+  if (entries.length < MIN_SPRINT_SAMPLES) return undefined;
+  const intervals = entries.slice(1).map((entry, i) => entry.t - entries[i]!.t);
+  const spanMs = entries[entries.length - 1]!.t - entries[0]!.t;
+  const typicalMs = median(intervals);
+  if (spanMs < MIN_SPRINT_SPAN_MS || typicalMs <= SPARSE_INTERVAL_MS) return undefined;
+  if (Math.max(...intervals) > MAX_CAMERA_HITCH_MS) return undefined;
+  const maxHz = Math.min(1000 / MIN_PERIOD_MS, (MAX_CYCLES_PER_FRAME * 1000) / typicalMs);
+  let best: { frequencyHz: number; r2: number } | undefined;
+  for (let frequencyHz = MIN_SPRINT_HZ; frequencyHz <= maxHz; frequencyHz += SPRINT_SEARCH_STEP_HZ) {
+    const r2 = harmonicFit(entries, frequencyHz)?.r2 ?? 0;
+    if (r2 >= MIN_SPRINT_FIT_R2 && r2 > (best?.r2 ?? 0)) best = { frequencyHz, r2 };
+  }
+  return best;
 }
 
 const ZERO_EVIDENCE: Evidence = {
@@ -205,9 +250,10 @@ export class ContinuousSpeedEstimator {
   private previousVertical?: number;
   private lastSampleAt?: number;
   private lastOutputAt?: number;
-  private previousEvidence?: Evidence;
   private suspendedEvidence?: Evidence;
   private suspensionStartedAtMs?: number;
+  private lastRun?: { evidence: Evidence; atMs: number };
+  private jumpHold?: { evidence: Evidence; untilMs: number };
   private frequencyMemory?: { frequencyHz: number; periodicity01: number; notAfterMs: number };
   private smoothedSpeedMps = 0;
 
@@ -222,7 +268,12 @@ export class ContinuousSpeedEstimator {
     if (options.suspend) {
       this.suspensionStartedAtMs ??= nowMs;
       if (!this.suspendedEvidence) {
-        this.suspendedEvidence = this.previousEvidence?.frequencyMeasured ? this.previousEvidence : ZERO_EVIDENCE;
+        const fresh =
+          this.lastRun && nowMs - this.lastRun.atMs <= JUMP_RECOGNITION_MS ? this.lastRun.evidence : undefined;
+        // Only a fresh measurement starts a hold, so follow-up hops cannot extend one.
+        if (fresh) this.jumpHold = { evidence: fresh, untilMs: nowMs + MAX_JUMP_HOLD_MS };
+        else if (this.jumpHold && nowMs > this.jumpHold.untilMs) this.jumpHold = undefined;
+        this.suspendedEvidence = fresh ?? this.jumpHold?.evidence ?? ZERO_EVIDENCE;
         if (this.suspendedEvidence.frequencyHz > 0) {
           this.frequencyMemory = {
             frequencyHz: this.suspendedEvidence.frequencyHz,
@@ -235,14 +286,17 @@ export class ContinuousSpeedEstimator {
       } else if (this.frequencyMemory && this.suspendedEvidence.frequencyHz > 0) {
         this.frequencyMemory.notAfterMs = nowMs + FREQUENCY_MEMORY_MS;
       }
-      const bridging = nowMs - this.suspensionStartedAtMs <= MAX_JUMP_BRIDGE_MS;
+      const bridging =
+        nowMs - this.suspensionStartedAtMs <= MAX_JUMP_BRIDGE_MS && (!this.jumpHold || nowMs <= this.jumpHold.untilMs);
       if (!bridging) this.frequencyMemory = undefined;
       evidence = bridging ? this.suspendedEvidence : ZERO_EVIDENCE;
     } else {
       this.suspendedEvidence = undefined;
       this.suspensionStartedAtMs = undefined;
-      evidence = this.measure(nowMs);
-      this.previousEvidence = evidence;
+      const measured = this.measure(nowMs);
+      if (measured.covered && measured.frequencyMeasured) this.lastRun = { evidence: measured, atMs: nowMs };
+      if (this.jumpHold && (measured.covered || nowMs > this.jumpHold.untilMs)) this.jumpHold = undefined;
+      evidence = this.jumpHold?.evidence ?? measured;
     }
 
     const previousOutputAt = this.lastOutputAt;
@@ -308,7 +362,7 @@ export class ContinuousSpeedEstimator {
     this.lastSampleAt = nowMs;
   }
 
-  private measure(nowMs: number): Evidence {
+  private measure(nowMs: number): Measurement {
     trim(this.verticalHistory, nowMs, HISTORY_MS);
     trim(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS);
     trim(this.armHistory, nowMs, HISTORY_MS);
@@ -327,11 +381,13 @@ export class ContinuousSpeedEstimator {
       minR1: 0.2,
       checkStationarity: true,
     });
-    const measuredFrequencyHz = periodicity.periodic && periodicity.periodMs > 0 ? 1000 / periodicity.periodMs : 0;
+    const sprint = sparseSprint(this.verticalHistory);
+    const measuredFrequencyHz =
+      sprint?.frequencyHz ?? (periodicity.periodic && periodicity.periodMs > 0 ? 1000 / periodicity.periodMs : 0);
     const memory = memoryForGap;
     const frequencyHz = measuredFrequencyHz || memory?.frequencyHz || 0;
     const periodicity01 = measuredFrequencyHz
-      ? clamp01(periodicity.regularity)
+      ? clamp01(sprint?.r2 ?? periodicity.regularity)
       : memory
         ? clamp01(memory.periodicity01)
         : 0;
@@ -341,7 +397,8 @@ export class ContinuousSpeedEstimator {
       frequencyHz > 0
         ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / frequencyHz))
         : MIN_HARMONIC_WINDOW_MS;
-    const verticalAmplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, frequencyHz);
+    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, frequencyHz);
+    const verticalAmplitudeRms = amplitudeRms ?? 0;
     const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
     const gate =
       smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
@@ -365,6 +422,7 @@ export class ContinuousSpeedEstimator {
       movementAmplitudeRms: verticalAmplitudeRms,
       speedMps,
       confidence01: gate,
+      covered: amplitudeRms !== undefined,
     };
   }
 
@@ -376,9 +434,10 @@ export class ContinuousSpeedEstimator {
     this.previousVertical = undefined;
     this.lastSampleAt = undefined;
     this.lastOutputAt = undefined;
-    this.previousEvidence = undefined;
     this.suspendedEvidence = undefined;
     this.suspensionStartedAtMs = undefined;
+    this.lastRun = undefined;
+    this.jumpHold = undefined;
     this.frequencyMemory = undefined;
     this.smoothedSpeedMps = 0;
   }

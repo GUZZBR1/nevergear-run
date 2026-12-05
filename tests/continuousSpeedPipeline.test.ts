@@ -138,4 +138,30 @@ describe('continuous speed in the run pipeline', () => {
 
     expect(stoppedAt! - 4983).toBeLessThanOrEqual(1100);
   });
+
+  it.each([3.6, 4, 4.2, 4.4])('measures a %f Hz sprint at 10 fps in any phase', (hz) => {
+    for (let phase = 0; phase < 8; phase += 1) {
+      const pipeline = new RunPipeline();
+      const readings = [];
+      for (let t = 0; t <= 6000; t += 100) {
+        const bounce = 0.015 * Math.sin((2 * Math.PI * hz * t) / 1000 + (phase * Math.PI) / 4);
+        const { continuous } = pipeline.update(poseWithHipBounce(t, bounce));
+        if (t >= 3000) readings.push(continuous);
+      }
+      expect(Math.min(...readings.map((r) => r.smoothedSpeedMps))).toBeGreaterThan(3);
+      for (const r of readings) expect(Math.abs(r.cadenceSpm - hz * 60)).toBeLessThan(6);
+    }
+  });
+
+  it('does not read aperiodic wobble at 10 fps as sprinting', () => {
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const pipeline = new RunPipeline();
+      let state = seed;
+      for (let t = 0; t <= 10000; t += 100) {
+        state = (state * 48271) % 2147483647;
+        const { continuous } = pipeline.update(poseWithHipBounce(t, 0.006 * (state / 2147483647 - 0.5)));
+        expect(continuous.smoothedSpeedMps).toBeLessThan(2);
+      }
+    }
+  });
 });

@@ -102,6 +102,27 @@ describe('jump from the shoulders', () => {
     expect(maxSpeed).toBeLessThan(0.2);
   });
 
+  it.each([0, 120, 200])('does not brake over a mid-run hop taking off %i ms later', (phase) => {
+    const at = 4000 + phase;
+    const { speeds } = drive((time) => (time > at && time < at + 500 ? hop(time, at) : stride(time)), 7000);
+    expect(Math.min(...speeds.filter((s) => s.time >= at).map((s) => s.continuousSpeed))).toBeGreaterThan(2);
+  });
+
+  it('does not let follow-up hops extend the hold over the first landing', () => {
+    const series = (time: number) => {
+      if (time <= 4000) return stride(time);
+      const since = (time - 4000) % 900;
+      return since < 400 ? 0.7 * Math.sin((Math.PI * since) / 400) : 0;
+    };
+    const { speeds } = drive(series, 9000);
+    expect(speeds.filter((s) => s.time > 5800).every((s) => s.continuousSpeed < 0.2)).toBe(true);
+  });
+
+  it('brakes once the landing turns out to be a stop', () => {
+    const { speeds } = drive((time) => (time <= 4000 ? stride(time) : hop(time, 4000)), 7000);
+    expect(speeds.filter((s) => s.time >= 5800).every((s) => s.continuousSpeed < 0.2)).toBe(true);
+  });
+
   it.each([550, 700, 900])('does not sustain continuous speed when a run turns into hops every %i ms', (period) => {
     const series = (time: number) => {
       if (time <= 4000) return stride(time);
