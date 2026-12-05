@@ -13,6 +13,10 @@ export interface ContinuousSpeedReading {
   speedMps: number;
   smoothedSpeedMps: number;
   confidence01: number;
+  /** Effective virtual step length in metres, after the effort modulation: speed = confidence × cadence × stepLength. */
+  stepLengthM: number;
+  /** Coherent vertical-velocity/arm-swing effort, 0–1. It only modulates step length by ±20%. */
+  effort01: number;
 }
 
 const HISTORY_MS = 1500;
@@ -22,11 +26,44 @@ const MAX_PERIOD_MS = 1200;
 const PERIODICITY_GATE_START = 0.3;
 const PERIODICITY_GATE_FULL = 0.55;
 const DISPLACEMENT_GATE_START = 0.0025;
-const DISPLACEMENT_GATE_FULL = 0.006;
-const MIN_EFFECTIVE_STEP_M = 0.45;
-const VERTICAL_STEP_GAIN_M = 35;
-const ARM_STEP_GAIN_M = 8;
-const MAX_EFFECTIVE_STEP_M = 1.7;
+/**
+ * Fully open once the coherent bounce clears landmark jitter (~0.001 sw RMS) by a wide margin.
+ * The amplitude is the harmonic component at the measured cadence, so broadband jitter energy
+ * does not open it; keeping this low is what lets a fast, low-bouncing runner register at all.
+ */
+const DISPLACEMENT_GATE_FULL = 0.0045;
+/**
+ * Virtual step length (m/step) as a function of step frequency alone, piecewise-linear in Hz.
+ * Overground, step length grows with speed (≈0.75 m at a 100 spm brisk walk, ≈1.3 m at 180 spm,
+ * ≈1.75 m at 240 spm), so speed = frequency × stepLength is superlinear in cadence — the
+ * quadratic cadence→speed mapping the walking-in-place literature uses. Cadence carries the
+ * speed signal because it is the quantity the player actually chooses and the one a webcam
+ * measures robustly; vertical bounce amplitude is not a function of speed (efficient runners
+ * bounce less as cadence rises) and is further compressed by the pose tracker's smoothing at
+ * small, fast oscillations. Anchoring step length to amplitude therefore inverted the ranking:
+ * a slow, high bouncer out-scored a fast, low one. Amplitude now enters only through the
+ * bounded effort factor in `virtualSpeedMps`.
+ */
+const STEP_LENGTH_ANCHORS_HZ_M: readonly (readonly [number, number])[] = [
+  [0, 0.5],
+  [1, 0.55],
+  [5 / 3, 0.78],
+  [2.5, 1.08],
+  [3, 1.32],
+  [3.5, 1.55],
+  [4, 1.75],
+  [5, 1.95],
+];
+/** Coherent vertical velocity (shoulder widths/s) at which effort reads empty/full. */
+const EFFORT_VELOCITY_EMPTY_SW_S = 0.06;
+const EFFORT_VELOCITY_FULL_SW_S = 0.35;
+/** Alternating arm-swing displacement (shoulder widths RMS) at which effort reads empty/full. */
+const EFFORT_ARM_EMPTY_SW = 0.01;
+const EFFORT_ARM_FULL_SW = 0.06;
+/** Effort may move the virtual step length by ±20% around the cadence-only value — never more. */
+const EFFORT_FACTOR_MIN = 0.8;
+const EFFORT_FACTOR_SPAN = 0.4;
+const MAX_VIRTUAL_SPEED_MPS = 10;
 const TAU_UP_S = 0.25;
 const TAU_DOWN_S = 0.5;
 const TAU_STOP_S = 0.15;
@@ -70,6 +107,8 @@ interface Evidence {
   intensity01: number;
   movementAmplitudeRms: number;
   speedMps: number;
+  stepLengthM: number;
+  effort01: number;
   confidence01: number;
 }
 
@@ -85,6 +124,56 @@ function clamp01(value: number): number {
 function smoothstep(edge0: number, edge1: number, value: number): number {
   const x = clamp01((value - edge0) / (edge1 - edge0));
   return x * x * (3 - 2 * x);
+}
+
+/** Cadence-only virtual step length in metres; see STEP_LENGTH_ANCHORS_HZ_M. Clamped at both ends. */
+export function baseStepLengthM(frequencyHz: number): number {
+  const f = Math.max(0, frequencyHz);
+  let [fromHz, fromM]: readonly [number, number] = STEP_LENGTH_ANCHORS_HZ_M[0]!;
+  for (const [toHz, toM] of STEP_LENGTH_ANCHORS_HZ_M) {
+    if (f <= toHz)
+      return toHz === fromHz ? toM : fromM + ((toM - fromM) * (f - fromHz)) / (toHz - fromHz);
+    [fromHz, fromM] = [toHz, toM];
+  }
+  return fromM;
+}
+
+export interface VirtualSpeedInput {
+  frequencyHz: number;
+  /** RMS velocity of the bounce component at the measured cadence, in shoulder widths/s (ω × amplitude). */
+  coherentVerticalVelocitySwPerS: number;
+  /** Alternating arm-swing displacement RMS in shoulder widths. */
+  armAmplitudeRmsSw: number;
+  /** Periodicity × displacement confidence gate, 0–1. */
+  confidence01: number;
+}
+
+/**
+ * The velocity identity: speed = confidence × frequency × stepLength, where stepLength is the
+ * cadence-only length scaled by a bounded effort factor. Effort is read from coherent vertical
+ * *velocity* (ω·A), not displacement: two runners with the same bounce height but different
+ * cadences are not working equally hard, and velocity is the quantity that grows with both.
+ * The ±20% bound is the monotonicity guarantee: bounce style can reorder runners at similar
+ * cadence, but can never let a slow cadence out-score a cadence twice as fast.
+ */
+export function virtualSpeedMps(input: VirtualSpeedInput): {
+  speedMps: number;
+  stepLengthM: number;
+  effort01: number;
+} {
+  const verticalEffort = smoothstep(
+    EFFORT_VELOCITY_EMPTY_SW_S,
+    EFFORT_VELOCITY_FULL_SW_S,
+    Math.max(0, input.coherentVerticalVelocitySwPerS),
+  );
+  const armEffort = smoothstep(EFFORT_ARM_EMPTY_SW, EFFORT_ARM_FULL_SW, Math.max(0, input.armAmplitudeRmsSw));
+  const effort01 = clamp01(0.7 * verticalEffort + 0.3 * armEffort);
+  const uncappedStepM = baseStepLengthM(input.frequencyHz) * (EFFORT_FACTOR_MIN + EFFORT_FACTOR_SPAN * effort01);
+  // Cap through the step length (not the speed) so speed = confidence × frequency × stepLength always holds.
+  const stepLengthM =
+    input.frequencyHz > 0 ? Math.min(uncappedStepM, MAX_VIRTUAL_SPEED_MPS / input.frequencyHz) : 0;
+  const speedMps = clamp01(input.confidence01) * input.frequencyHz * stepLengthM;
+  return { speedMps, stepLengthM, effort01 };
 }
 
 function trim(entries: TimedValue[], nowMs: number, maxAgeMs: number): void {
@@ -235,6 +324,8 @@ const ZERO_EVIDENCE: Evidence = {
   intensity01: 0,
   movementAmplitudeRms: 0,
   speedMps: 0,
+  stepLengthM: 0,
+  effort01: 0,
   confidence01: 0,
 };
 
@@ -324,6 +415,8 @@ export class ContinuousSpeedEstimator {
       speedMps: evidence.speedMps,
       smoothedSpeedMps: this.smoothedSpeedMps,
       confidence01: evidence.confidence01,
+      stepLengthM: evidence.stepLengthM,
+      effort01: evidence.effort01,
     };
   }
 
@@ -403,12 +496,13 @@ export class ContinuousSpeedEstimator {
     const gate =
       smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
       smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
-    const effectiveStepM = Math.min(
-      MAX_EFFECTIVE_STEP_M,
-      MIN_EFFECTIVE_STEP_M + VERTICAL_STEP_GAIN_M * verticalAmplitudeRms + ARM_STEP_GAIN_M * armAmplitudeRms,
-    );
-    const speedMps = gate * frequencyHz * effectiveStepM;
     const coherentVerticalVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
+    const { speedMps, stepLengthM, effort01 } = virtualSpeedMps({
+      frequencyHz,
+      coherentVerticalVelocitySwPerS: coherentVerticalVelocityRms,
+      armAmplitudeRmsSw: armAmplitudeRms,
+      confidence01: gate,
+    });
     const accelerationRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * coherentVerticalVelocityRms : 0;
 
     return {
@@ -421,6 +515,8 @@ export class ContinuousSpeedEstimator {
       intensity01: clamp01(accelerationRms / INTENSITY_FULL_ACCELERATION),
       movementAmplitudeRms: verticalAmplitudeRms,
       speedMps,
+      stepLengthM,
+      effort01,
       confidence01: gate,
       covered: amplitudeRms !== undefined,
     };

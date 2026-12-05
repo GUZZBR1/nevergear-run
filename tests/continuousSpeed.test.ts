@@ -366,4 +366,58 @@ describe('ContinuousSpeedEstimator', () => {
     expect(Math.max(...tail) - Math.min(...tail)).toBeLessThan(0.05);
   });
 
+  it('ranks a fast low-bouncing runner above a slow high-bouncing one', () => {
+    // Regression: step length used to grow linearly with bounce amplitude, so the 90 spm
+    // high bouncer (2.57 m/s) out-scored the 180 spm runner (1.00 m/s) by 2.6×.
+    const slowHighBounce = drive(new ContinuousSpeedEstimator(), 5, () => ({
+      frequencyHz: 1.5,
+      verticalSw: 0.04,
+      armSw: 0.08,
+    }));
+    const fastLowBounce = drive(new ContinuousSpeedEstimator(), 5, () => ({
+      frequencyHz: 3,
+      verticalSw: 0.006,
+      armSw: 0.01,
+    }));
+
+    expect(fastLowBounce.cadenceSpm).toBeGreaterThan(slowHighBounce.cadenceSpm * 1.8);
+    expect(fastLowBounce.smoothedSpeedMps).toBeGreaterThan(slowHighBounce.smoothedSpeedMps);
+  });
+
+  it('ranks a small-bounce sprint above a big-bounce slower sprint', () => {
+    const sprintBigBounce = drive(new ContinuousSpeedEstimator(), 5, () => ({
+      frequencyHz: 3.5,
+      verticalSw: 0.03,
+      armSw: 0.08,
+    }));
+    const sprintSmallBounce = drive(new ContinuousSpeedEstimator(), 5, () => ({
+      frequencyHz: 5,
+      verticalSw: 0.015,
+      armSw: 0.04,
+    }));
+
+    expect(sprintSmallBounce.smoothedSpeedMps).toBeGreaterThan(sprintBigBounce.smoothedSpeedMps);
+  });
+
+  it('rewards harder effort at the same cadence, without letting it dominate', () => {
+    const lazy = drive(new ContinuousSpeedEstimator(), 5, () => ({ frequencyHz: 2.5, verticalSw: 0.006, armSw: 0.01 }));
+    const hard = drive(new ContinuousSpeedEstimator(), 5, () => ({ frequencyHz: 2.5, verticalSw: 0.03, armSw: 0.08 }));
+
+    expect(hard.smoothedSpeedMps).toBeGreaterThan(lazy.smoothedSpeedMps);
+    expect(hard.smoothedSpeedMps).toBeLessThan(lazy.smoothedSpeedMps * 2);
+    expect(hard.effort01).toBeGreaterThan(lazy.effort01);
+  });
+
+  it('exposes a step length that reproduces the speed from cadence and confidence', () => {
+    const reading = drive(new ContinuousSpeedEstimator(), 5, () => ({
+      frequencyHz: 2.5,
+      verticalSw: 0.018,
+      armSw: 0.05,
+    }));
+
+    expect(reading.stepLengthM).toBeGreaterThan(0.8);
+    expect(reading.stepLengthM).toBeLessThan(1.3);
+    expect(reading.speedMps).toBeCloseTo(reading.confidence01 * (reading.cadenceSpm / 60) * reading.stepLengthM, 6);
+  });
+
 });

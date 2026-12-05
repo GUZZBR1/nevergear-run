@@ -59,6 +59,10 @@ const MAX_WALK_SPM = 130;
 /**
  * Steps/min to game speed, interpolated. Anchors follow the CADENCE-Adults studies (100 steps/min is a
  * moderate walk; walking turns into running around 135-140). Those were measured moving forward, not in place.
+ * The curve now runs to 320 spm — the fastest cadence this tracker can measure — instead of saturating
+ * at 200 spm, so turning the feet over faster keeps reading as faster. The walk/run anchors are
+ * unchanged; the sprint end is rescaled (200 spm reads 0.82, not a maximal 1.0) to leave headroom
+ * for the sprint it previously tied with.
  */
 /**
  * A jolt when the player starts moving their arms can fool the bounce verdict for a frame or two
@@ -135,7 +139,10 @@ const SPEED_BY_CADENCE = [
   [40, 0.1],
   [100, 0.3],
   [137.5, 0.55],
-  [200, 1],
+  [180, 0.75],
+  [220, 0.88],
+  [270, 0.96],
+  [320, 1],
 ] as const;
 /** After a jump the knee window needs about this long to show its rhythm again. */
 const JUMP_BRIDGE_MS = 1600;

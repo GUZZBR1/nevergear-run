@@ -38,6 +38,15 @@ de `@mediapipe/tasks-vision` para `public/mediapipe/wasm/` e valida os modelos e
 Os ombros sobem e descem juntos a cada passo. Essa oscilação, medida em larguras de ombro,
 separa corrida de parado ou de só mexer os braços. Marcha é percebida pelo balanço lateral.
 
+A velocidade virtual é `cadência × comprimento de passada`: a passada vem da cadência sozinha
+(curva calibrada de 0,55 m a 1,95 m entre 60 e 300 passos/min, como na corrida real, onde a
+passada cresce com a velocidade) e o esforço — velocidade vertical coerente do quique e balanço
+de braços — modula esse comprimento em no máximo ±20%. Assim, correr mais rápido vira andar
+mais rápido de forma monotônica, e quicar alto devagar nunca ganha de quem corre rápido e
+eficiente. O canal legado `sprintSpeed01` segue a mesma ideia: a curva por cadência agora vai
+até 320 passos/min em vez de saturar em 200. Detalhes e limites em
+[`docs/research/continuous-speed-estimation.md`](docs/research/continuous-speed-estimation.md).
+
 ## IA da trilha
 
 `src/trail/` contém a simulação independente dos NPCs de corrida em trilha (rivais, figurantes e
