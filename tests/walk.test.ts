@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RunPipeline } from '../src/pipeline.ts';
 import { WalkDetector } from '../src/detector/walk.ts';
-import { pose } from './fixtures/syntheticPose';
+import { pose } from './fixtures/syntheticPose.ts';
 
 type Gait = 'idle' | 'walk' | 'run';
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RunPipeline } from '../src/pipeline.ts';
-import { pose, poseWithHipBounce } from './fixtures/syntheticPose';
+import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
 
 // Image units for the fixture's 0.14-wide shoulders in a 16:9 frame: one shoulder width of rise.
 const WIDTH = 0.14 * (1280 / 720);

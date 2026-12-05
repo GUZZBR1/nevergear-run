@@ -469,3 +469,121 @@ describe('fourth review findings', () => {
     expect(fast.speed).toBeCloseTo(-2.7, 6);
   });
 });
+
+describe('fifth review findings', () => {
+  it('keeps standings stable at 60 fps when the player trails closely behind a rival', () => {
+    const world = make({
+      rivals: [{ ...rival('Lia'), pace: 1, start: 1, kick: 1 }],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    world.update(10, { distance: 0, lane: 0, speed: 3 });
+    const baseRival = world.standings().find((entry) => entry.id === 'rival-0')!.distance;
+    const places: number[] = [];
+    for (let frame = 1; frame <= 60; frame += 1) {
+      const dt = 1 / 60;
+      world.update(dt, { distance: baseRival + 3 * frame * dt - 0.05, lane: 0, speed: 3 });
+      places.push(world.standings().find((entry) => entry.id === 'player')!.place);
+    }
+    expect(places.every((place) => place === 2)).toBe(true);
+  });
+
+  it('queues lapped rivals on single track during multi-lap races', () => {
+    const narrowLoop: Course = { length: 100, gradeAt: () => 0, narrowAt: () => true };
+    const paced = (name: string, pace: number) => ({ ...rival('Lia'), name, pace, start: 1, kick: 1, endurance: 100 });
+    const world = new TrailWorld({
+      course: narrowLoop,
+      goal: 500,
+      referenceSpeed: 3,
+      rivals: [paced('slow', 0.2), paced('other', 0.01), paced('fast', 1.5)],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    let tightLaps = 0;
+    for (let i = 1; i <= 2500; i += 1) {
+      const [s, , f] = world.npcs;
+      // Keep the opposite side occupied once `fast` is ready to lap `slow`.
+      world.update(0.05, { distance: f!.distance - s!.distance > 50 ? s!.s : 50, lane: 0.5, speed: 0.6 });
+      const [s2, , f2] = world.npcs;
+      if (f2!.finishS !== undefined || f2!.distance - s2!.distance <= 50) continue;
+      if (Math.abs(lapDelta(s2!.distance, f2!.distance, 100)) < 0.5 && Math.abs(f2!.lane - s2!.lane) < 0.95) {
+        tightLaps += 1;
+      }
+    }
+    expect(tightLaps).toBe(0);
+  });
+
+  it('emits finish events in chronological order when a single update spans multiple finishes', () => {
+    const world = make({
+      goal: 20,
+      rivals: [{ ...rival('Lia'), pace: 1, start: 1, kick: 1 }],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    world.update(6.9, { distance: 19.7, lane: 0, speed: 3 });
+    const finishes = world
+      .update(0.2, { distance: 20.1, lane: 0, speed: 2 })
+      .filter((event): event is Extract<TrailEvent, { type: 'finish' }> => event.type === 'finish');
+    expect(finishes).toHaveLength(2);
+    expect(finishes[0]!.timeS).toBeLessThan(finishes[1]!.timeS);
+    expect(finishes.map((event) => event.id)).toEqual(['rival-0', 'player']);
+  });
+
+  it('releases yieldingTo when the leader finishes the race', () => {
+    const world = make({
+      course: { ...flat, narrowAt: () => true },
+      goal: 30,
+      rivals: [
+        { ...rival('Lia'), name: 'slow', pace: 0.4, start: 1, kick: 1, endurance: 100 },
+        { ...rival('Lia'), name: 'other', pace: 0.05, start: 1, kick: 1, endurance: 100 },
+        { ...rival('Lia'), name: 'fast', pace: 1.2, start: 1, kick: 1, endurance: 100 },
+      ],
+      joggers: 0,
+      oncoming: 0,
+      spectators: [],
+      catchUp: 0,
+    });
+    type Inner = { finishS?: number; yieldingTo?: Inner };
+    const runners = (world as unknown as { runners: Inner[] }).runners;
+    for (let i = 0; i < 600; i += 1) {
+      world.update(0.05, { distance: 0, lane: 0, speed: 0 });
+      for (const runner of runners) {
+        if (runner.finishS !== undefined) expect(runner.yieldingTo).toBeUndefined();
+      }
+    }
+  });
+
+  it('validates invalid options, ignores non-finite dt, and clamps dt to maxDt', () => {
+    expect(() => new TrailWorld({ course: { ...flat, length: 0 }, goal: 100 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: { ...flat, length: 20 }, goal: 100, joggers: 1 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 0 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 100, referenceSpeed: 0 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 100, catchUp: -0.1 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 100, joggers: -1 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 100, maxDt: 0 })).toThrow(RangeError);
+    expect(() => new TrailWorld({ course: flat, goal: 100, rivals: [{ ...rival('Lia'), endurance: 0 }] })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      rivalStep(
+        { ...rival('Lia'), endurance: 0 },
+        { speed: 3, stamina01: 1, gait: 'run' },
+        { grade: 0, progress01: 0.5, referenceSpeed: 3, pull: 1 },
+        0.05,
+      ),
+    ).toThrow(RangeError);
+
+    const capped = make({ joggers: 0, oncoming: 0, spectators: [], catchUp: 0, maxDt: 0.2 });
+    const exact = make({ joggers: 0, oncoming: 0, spectators: [], catchUp: 0 });
+    expect(capped.update(Number.POSITIVE_INFINITY, { distance: 0, lane: 0, speed: 0 })).toEqual([]);
+    capped.update(10, { distance: 0, lane: 0, speed: 0 });
+    exact.update(0.2, { distance: 0, lane: 0, speed: 0 });
+    expect(capped.npcs[0]!.distance).toBeCloseTo(exact.npcs[0]!.distance, 6);
+  });
+});

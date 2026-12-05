@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cadenceHarness } from './fixtures/torsoHarness';
-import { pose, poseWithHipBounce } from './fixtures/syntheticPose';
+import { cadenceHarness } from './fixtures/torsoHarness.ts';
+import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
 
 function feedVertical(spm: number, seconds = 5) {
   const { feed } = cadenceHarness();
@@ -41,6 +41,16 @@ describe('cadence evidence surfaced for locomotion analysis', () => {
       results.push(feed(pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) })));
     }
     expect(results.some((r) => r.evidence.knee)).toBe(true);
+  });
+
+  it('clears lateralActive across jumps and tracking dropouts', () => {
+    const { tracker, feed } = cadenceHarness();
+    for (let t = 0; t <= 3000; t += 33) {
+      feed(pose(t, { shiftUserRightSw: 0.1 * Math.sin((2 * Math.PI * t) / 1100) }));
+    }
+    expect(tracker.update(undefined, 3500, true).evidence.lateral).toBe(false);
+    expect(tracker.update(undefined, 4100, false).evidence.lateral).toBe(false);
+    expect(feed(pose(4133)).evidence.lateral).toBe(false);
   });
 
   it('uses infinite sentinels before evidence and finite times after steps', () => {
