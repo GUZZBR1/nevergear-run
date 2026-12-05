@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DRAUGHT, DRESSING_CLEARANCE, placeBoats, placeDressing, scatterUndergrowth, standingTrees } from '../src/game/scenery.ts';
+import { DRAUGHT, DRESSING_CLEARANCE, placeBoats, placeDressing, placeLandmarks, scatterUndergrowth, standingTrees } from '../src/game/scenery.ts';
 import { MODEL_FILES } from '../src/game/sceneryAssets.ts';
 import { TrailMap, TREE_EXCLUSION, TREE_MIN_GROUND } from '../src/trail/map.ts';
 
@@ -19,7 +19,35 @@ describe('scenery layout', () => {
     const other = new TrailMap();
     expect(placeDressing(other)).toEqual(placeDressing(map));
     expect(placeBoats(other)).toEqual(placeBoats(map));
+    expect(placeLandmarks(other)).toEqual(placeLandmarks(map));
     expect(scatterUndergrowth(other, 'bush')).toEqual(scatterUndergrowth(map, 'bush'));
+  });
+
+  it('places the waterfall, lighthouse, and pier clear of the road and grounded properly', () => {
+    const landmarks = placeLandmarks(map);
+    expect(landmarks.map((l) => l.id)).toEqual(['waterfall', 'lighthouse', 'pier']);
+    for (const lm of landmarks) {
+      expect(roadDistance(lm.x, lm.z) - lm.radius, lm.id).toBeGreaterThanOrEqual(DRESSING_CLEARANCE);
+    }
+
+    const waterfall = landmarks.find((l) => l.id === 'waterfall')!;
+    expect(waterfall.groundY).toBeGreaterThan(1);
+    expect(waterfall.topY).toBeGreaterThan(waterfall.groundY + 10);
+
+    const lighthouse = landmarks.find((l) => l.id === 'lighthouse')!;
+    expect(lighthouse.groundY).toBeGreaterThan(5);
+    expect(lighthouse.topY).toBeGreaterThan(lighthouse.groundY + 15);
+    for (const [x, z] of disc(lighthouse.x, lighthouse.z, lighthouse.radius)) {
+      expect(map.terrain.heightAt(x, z)).toBeGreaterThan(lighthouse.y);
+    }
+
+    const pier = landmarks.find((l) => l.id === 'pier')!;
+    expect(pier.endX).toBeDefined();
+    expect(pier.endZ).toBeDefined();
+    expect(map.terrain.heightAt(pier.x, pier.z)).toBeGreaterThan(0);
+    expect(pier.y).toBeGreaterThan(0.5);
+    expect(map.terrain.heightAt(pier.endX!, pier.endZ!)).toBeLessThan(-2);
+    expect(roadDistance(pier.endX!, pier.endZ!) - pier.radius).toBeGreaterThanOrEqual(DRESSING_CLEARANCE);
   });
 
   it('dresses the line clear of the road and of the spectators, standing on the ground', () => {
