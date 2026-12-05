@@ -35,6 +35,19 @@ em `localhost`. Não há largada sincronizada nem hospedagem de produção do re
 a ordem de chegada entre jogadores é a ordem em que cada chegada alcança o relay. Os rivais só
 largam quando você começa a correr.
 
+## Voz por proximidade
+
+Abra `http://localhost:5173` em duas abas, clique em **Ativar voz** nas duas e mova X/Z no painel
+de teste local. Use fones para evitar microfonia. O teste usa `BroadcastChannel` no lugar do
+servidor; o multiplayer precisa implementar `MultiplayerVoiceBridge` (`src/voice/types.ts`) e
+passar servidores STUN/TURN em `iceServers`. A conexão é direta entre os jogadores.
+
+A distância abafa os agudos e quem fala de costas soa mais baixo (controle **Orientação**). O jogo
+pode marcar obstáculos com `setPeerOcclusion(peerId, 0..1)`. O microfone passa por um passa-altas, pela
+supressão de ruído RNNoise (WASM em `AudioWorklet`; `noiseSuppression: false` desliga) e por um
+compressor; a saída passa por um limitador. Jogadores a mais de 22 m deixam de receber e de tocar
+áudio até voltarem a menos de 18 m (`cullMarginMeters`), sem fechar a conexão.
+
 ## Como decide
 
 Os ombros sobem e descem juntos a cada passo. Essa oscilação, medida em larguras de ombro,
