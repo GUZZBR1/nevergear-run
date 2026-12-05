@@ -7,10 +7,12 @@
   "scripts": {
     "predev": "node scripts/copy-wasm.mjs",
     "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "prebuild": "node scripts/copy-wasm.mjs",
-    "build": "tsc && vite build",
+    "build": "npm run typecheck && vite build",
     "test": "vitest run",
-    "replay": "node --experimental-transform-types scripts/replay.ts"
+    "replay": "node scripts/replay.ts",
+    "simulate-trail": "node scripts/simulate-trail.ts"
   },
   "dependencies": { "@mediapipe/tasks-vision": "1.2.3" },
   "devDependencies": {

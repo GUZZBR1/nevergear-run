@@ -19,6 +19,7 @@ torcida. Tudo é ajustável em `TrailOptions`.
 - **Torcida:** parada na beira, torce a menos de 25 m.
 - Quem vem na contramão corre sempre na beirada (`lane` ±2,5, e até ±3,5 para desviar do jogador),
   inclusive nos trechos estreitos. O mapa precisa deixar esse espaço dos dois lados.
-- O jogador nunca é bloqueado. Em trilha estreita, rivais fazem fila entre si.
+- O jogador nunca é bloqueado. Em trilha estreita, rivais fazem fila entre si (inclusive em provas de várias voltas).
+- No navegador, limite `dt` (ou defina `maxDt` em `TrailOptions`, ex. `0.25`) para que voltar de uma aba em segundo plano não simule milhares de passos de uma vez.
 
-Balanceamento: `node --experimental-transform-types scripts/simulate-trail.ts`
+Balanceamento: `npm run simulate-trail`
