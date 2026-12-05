@@ -31,4 +31,137 @@ describe('continuous speed in the run pipeline', () => {
     expect(result.continuous.speedMps).toBe(0);
     expect(result.continuous.smoothedSpeedMps).toBeLessThan(0.5);
   });
+
+  it('reports continuous speed end-to-end at a steady 10 fps', () => {
+    const pipeline = new RunPipeline();
+    let result = pipeline.update(runningFrame(0));
+    for (let t = 100; t <= 5000; t += 100) result = pipeline.update(runningFrame(t));
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('reports continuous speed end-to-end across uneven 10–18 fps intervals', () => {
+    const pipeline = new RunPipeline();
+    const steps = [56, 74, 100, 88, 62];
+    let result = pipeline.update(runningFrame(0));
+    let frame = 0;
+    let t = steps[0]!;
+    frame += 1;
+    while (t <= 6000) {
+      result = pipeline.update(runningFrame(t));
+      t += steps[frame % steps.length]!;
+      frame += 1;
+    }
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('keeps continuous speed through recurring 160 ms camera gaps', () => {
+    const pipeline = new RunPipeline();
+    let result = pipeline.update(runningFrame(0));
+    let frame = 1;
+    let t = 33;
+    while (t <= 6000) {
+      result = pipeline.update(runningFrame(t));
+      frame += 1;
+      t += frame % 8 === 0 ? 160 : 33;
+    }
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1);
+  });
+
+  it('does not treat narrowing shoulders at a fixed height as forward speed', () => {
+    const pipeline = new RunPipeline();
+    let maxSpeed = 0;
+    let maxSmoothedSpeed = 0;
+    for (let t = 0; t <= 2500; t += 33) {
+      const factor = t < 1000 ? 1 : t < 1150 ? 1 - 0.25 * ((t - 1000) / 150) : 0.75;
+      const frame = runningFrame(0);
+      const narrowed = {
+        ...frame,
+        timestampMs: t,
+        landmarks: frame.landmarks.map((point, index) =>
+          index === 11 || index === 12 ? { ...point, x: 0.5 + (point.x - 0.5) * factor } : point,
+        ),
+      };
+      const result = pipeline.update(narrowed);
+      maxSpeed = Math.max(maxSpeed, result.continuous.speedMps);
+      maxSmoothedSpeed = Math.max(maxSmoothedSpeed, result.continuous.smoothedSpeedMps);
+    }
+
+    expect(maxSpeed).toBeLessThan(0.1);
+    expect(maxSmoothedSpeed).toBeLessThan(0.1);
+  });
+
+  it.each([
+    [160, 3],
+    [160, 5],
+    [260, 15],
+  ])('keeps continuous speed when every few frames a %i ms gap recurs (one in %i)', (gapMs, every) => {
+    const pipeline = new RunPipeline();
+    const speeds: number[] = [];
+    for (let t = 0, frame = 1; t <= 9000; t += frame++ % every === 0 ? gapMs : 33) {
+      const result = pipeline.update(runningFrame(t));
+      if (t >= 3000) speeds.push(result.continuous.smoothedSpeedMps);
+    }
+
+    expect(Math.min(...speeds)).toBeGreaterThan(2);
+  });
+
+  it.each([200, 260])('keeps continuous speed through a single %i ms camera hitch', (gapMs) => {
+    const pipeline = new RunPipeline();
+    const speeds: number[] = [];
+    for (let t = 0; t <= 8000; t += t === 4983 ? gapMs : 33) {
+      const result = pipeline.update(runningFrame(t));
+      if (t >= 3000) speeds.push(result.continuous.smoothedSpeedMps);
+    }
+
+    expect(Math.min(...speeds)).toBeGreaterThan(2);
+  });
+
+  it.each([160, 260, 340])('still stops promptly when a %i ms camera hitch hides the end of a run', (gapMs) => {
+    const pipeline = new RunPipeline();
+    let stoppedAt: number | undefined;
+    for (let t = 0; t <= 7000; t += t === 4983 ? gapMs : 33) {
+      const result = pipeline.update(t <= 4983 ? runningFrame(t) : poseWithHipBounce(t, 0));
+      if (t > 4983 && result.continuous.smoothedSpeedMps < 0.1) stoppedAt ??= t;
+    }
+
+    expect(stoppedAt! - 4983).toBeLessThanOrEqual(1100);
+  });
+
+  it.each([3.6, 4, 4.2, 4.4])('measures a %f Hz sprint at 10 fps in any phase', (hz) => {
+    for (let phase = 0; phase < 8; phase += 1) {
+      const pipeline = new RunPipeline();
+      const readings = [];
+      for (let t = 0; t <= 6000; t += 100) {
+        const bounce = 0.015 * Math.sin((2 * Math.PI * hz * t) / 1000 + (phase * Math.PI) / 4);
+        const { continuous } = pipeline.update(poseWithHipBounce(t, bounce));
+        if (t >= 3000) readings.push(continuous);
+      }
+      expect(Math.min(...readings.map((r) => r.smoothedSpeedMps))).toBeGreaterThan(3);
+      for (const r of readings) expect(Math.abs(r.cadenceSpm - hz * 60)).toBeLessThan(6);
+    }
+  });
+
+  it('does not read aperiodic wobble at 10 fps as sprinting', () => {
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const pipeline = new RunPipeline();
+      let state = seed;
+      for (let t = 0; t <= 10000; t += 100) {
+        state = (state * 48271) % 2147483647;
+        const { continuous } = pipeline.update(poseWithHipBounce(t, 0.006 * (state / 2147483647 - 0.5)));
+        expect(continuous.smoothedSpeedMps).toBeLessThan(2);
+      }
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { attachRelay, cleanSignal, deliver, MAX_BACKLOG, sameOrigin } from '../server/relay.ts';
@@ -113,7 +114,23 @@ describe('relay', () => {
   });
 
   it('survives a request target that is not a URL', () => {
-    expect(() => server.emit('upgrade', { url: '//[', headers: {} }, { destroy() {} }, Buffer.alloc(0))).not.toThrow();
+    expect(() => server.emit('upgrade', { url: '//[', headers: {} }, new PassThrough(), Buffer.alloc(0))).not.toThrow();
+  });
+
+  it('survives a reset on an upgrade it leaves to others', () => {
+    const socket = new PassThrough();
+    server.emit('upgrade', { url: '/nope', headers: {} }, socket, Buffer.alloc(0));
+    expect(() => socket.emit('error', new Error('read ECONNRESET'))).not.toThrow();
+  });
+
+  it('closes upgrades nobody else will answer only when it is the sole listener', () => {
+    for (const only of [false, true]) {
+      const alone = createServer();
+      attachRelay(alone, only);
+      const socket = new PassThrough();
+      alone.emit('upgrade', { url: '/nope', headers: {} }, socket, Buffer.alloc(0));
+      expect(socket.destroyed).toBe(only);
+    }
   });
 
   it('drops a participant who stopped reading instead of queueing for them', () => {

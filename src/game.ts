@@ -2,6 +2,7 @@ import type { PoseLandmarker } from '@mediapipe/tasks-vision';
 import { Vector3 } from 'three';
 import type { PoseSnapshot } from './detector/types.ts';
 import { RunPipeline } from './pipeline.ts';
+import { watchCamera } from './vision/cameraFeed.ts';
 import { createPoseLandmarker } from './vision/createLandmarker.ts';
 import {
   DEFAULT_APPEARANCE,
@@ -66,6 +67,7 @@ const pipeline = new RunPipeline();
 let stage: TrailScene | undefined;
 let landmarker: PoseLandmarker | undefined;
 let stream: MediaStream | undefined;
+let feed: ReturnType<typeof watchCamera> | undefined;
 let cameraOn = false;
 let manualRun = false;
 let previousFrame = performance.now();
@@ -80,7 +82,7 @@ let net: NetClient | undefined;
 let voice: ProximityVoice | undefined;
 let voiceBridge: RelayVoiceBridge | undefined;
 const arms = new ArmsUp();
-let telemetry: RunnerTelemetry = {
+const NO_PLAYER: RunnerTelemetry = {
   gait: 'still',
   cadenceSpm: 0,
   speed01: 0,
@@ -88,6 +90,7 @@ let telemetry: RunnerTelemetry = {
   trackingState: 'lost',
   coasting: false,
 };
+let telemetry = NO_PLAYER;
 
 const colorButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-hair-color]')];
 const skinButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-skin]')];
@@ -157,7 +160,7 @@ function setStateLabel(): void {
 }
 
 function handleSnapshot(now: number): void {
-  if (!cameraOn || !landmarker || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+  if (!landmarker) return;
   const result = landmarker.detectForVideo(video, now);
   const snapshot: PoseSnapshot = {
     timestampMs: now,
@@ -179,7 +182,14 @@ function handleSnapshot(now: number): void {
     coasting: run.locomotion.coasting,
   };
   setStateLabel();
-  if (cameraOn) video.requestVideoFrameCallback(handleSnapshot);
+}
+
+/** A camera that stops delivering frames leaves nobody to measure: the last reading must not keep running. */
+function dropStaleReading(now: number): void {
+  if (telemetry === NO_PLAYER || !feed?.stale(now)) return;
+  telemetry = NO_PLAYER;
+  armsUp = false;
+  setStateLabel();
 }
 
 async function startCamera(): Promise<void> {
@@ -193,17 +203,28 @@ async function startCamera(): Promise<void> {
     video.srcObject = stream;
     await video.play();
     landmarker = await createPoseLandmarker();
+    const track = stream.getVideoTracks()[0];
+    // An `ended` that fired while the model loaded will not fire again.
+    if (!track || track.readyState === 'ended') throw new Error('a câmera foi desconectada');
     pipeline.reset();
-    telemetry = { gait: 'still', cadenceSpm: 0, speed01: 0, speedMps: 0, trackingState: 'lost', coasting: false };
+    telemetry = NO_PLAYER;
     cameraOn = true;
     cameraButton.textContent = 'Desligar câmera';
     cameraStatus.textContent = 'Câmera ligada · a imagem fica neste dispositivo';
-    video.requestVideoFrameCallback(handleSnapshot);
+    feed = watchCamera(video, track, {
+      frame: handleSnapshot,
+      ended: () => {
+        stopCamera();
+        cameraStatus.textContent = 'A câmera foi desconectada · ligue novamente para continuar';
+      },
+    });
     setStateLabel();
   } catch (error) {
     stream?.getTracks().forEach((track) => track.stop());
     stream = undefined;
     video.srcObject = null;
+    landmarker?.close();
+    landmarker = undefined;
     cameraStatus.textContent = `Não foi possível ligar a câmera: ${error instanceof Error ? error.message : error}`;
   } finally {
     cameraButton.disabled = false;
@@ -213,6 +234,8 @@ async function startCamera(): Promise<void> {
 function stopCamera(): void {
   cameraOn = false;
   armsUp = false;
+  feed?.stop();
+  feed = undefined;
   stream?.getTracks().forEach((track) => track.stop());
   stream = undefined;
   video.pause();
@@ -220,7 +243,7 @@ function stopCamera(): void {
   landmarker?.close();
   landmarker = undefined;
   pipeline.reset();
-  telemetry = { gait: 'still', cadenceSpm: 0, speed01: 0, speedMps: 0, trackingState: 'lost', coasting: false };
+  telemetry = NO_PLAYER;
   cameraButton.textContent = 'Ligar câmera';
   cameraStatus.textContent = 'Câmera desligada';
   setStateLabel();
@@ -434,6 +457,7 @@ function animate(now: number): void {
   const dt = Math.min((now - previousFrame) / 1000, 0.08);
   previousFrame = now;
   if (!stage) return;
+  dropStaleReading(performance.now());
   const frame = manualRun
     ? {
         gait: 'run' as const,

@@ -1,3 +1,4 @@
+import { median } from './math.ts';
 import { analyzePeriodicity, type TimedValue } from './periodicity.ts';
 import type { TorsoVerticalSample } from './torsoVertical.ts';
 
@@ -14,19 +15,7 @@ export interface ContinuousSpeedReading {
   confidence01: number;
 }
 
-interface BiquadCoefficients {
-  b0: number;
-  b1: number;
-  b2: number;
-  a1: number;
-  a2: number;
-}
-
-const LOW_CUT_HZ = 0.7;
-const HIGH_CUT_HZ = 7;
-const BUTTERWORTH_Q = Math.SQRT1_2;
 const HISTORY_MS = 1500;
-const AMPLITUDE_WINDOW_MS = 1200;
 const VELOCITY_WINDOW_MS = 300;
 const MIN_PERIOD_MS = 175;
 const MAX_PERIOD_MS = 1200;
@@ -42,6 +31,52 @@ const TAU_UP_S = 0.25;
 const TAU_DOWN_S = 0.5;
 const TAU_STOP_S = 0.15;
 const INTENSITY_FULL_ACCELERATION = 5;
+const BASELINE_TAU_S = 2.5;
+const MAX_BASELINE_STEP_MS = 250;
+const MAX_DERIVATIVE_GAP_MS = 150;
+/** Longest camera hitch masked out of the history; a longer one starts the measurement over. */
+const MAX_CAMERA_HITCH_MS = 280;
+/** Longest frame interval still bridged by a straight line, enough for a camera at 6 fps. */
+const MAX_INTERP_GAP_MS = 180;
+const MIN_HARMONIC_WINDOW_MS = 350;
+const MAX_HARMONIC_WINDOW_MS = 1200;
+const MIN_HARMONIC_SAMPLES = 4;
+const MAX_HARMONIC_CONDITION = 50;
+const PERIODICITY_MIN_OBSERVED_COVERAGE = 0.5;
+const PERIODICITY_MIN_PAIR_COVERAGE = 0.25;
+const FREQUENCY_MEMORY_MS = 1500;
+const MAX_JUMP_BRIDGE_MS = 700;
+/** From takeoff: the longest the pre-jump speed stands in while the history refills after a landing. */
+const MAX_JUMP_HOLD_MS = 1100;
+/** A jump is recognized after takeoff, when the ascent may already have spoilt the measurement. */
+const JUMP_RECOGNITION_MS = 250;
+/** Above this frame interval, straight chords between samples start to bend a sprint's period. */
+const SPARSE_INTERVAL_MS = 60;
+const MIN_SPRINT_HZ = 3;
+/** Cycles per frame beyond which a sampled oscillation cannot be told apart from its alias. */
+const MAX_CYCLES_PER_FRAME = 0.47;
+const SPRINT_SEARCH_STEP_HZ = 0.02;
+const MIN_SPRINT_FIT_R2 = 0.9;
+const MIN_SPRINT_SAMPLES = 10;
+const MIN_SPRINT_SPAN_MS = 1200;
+
+interface Evidence {
+  frequencyHz: number;
+  frequencyMeasured: boolean;
+  periodicity01: number;
+  verticalVelocityRms: number;
+  coherentVerticalVelocityRms: number;
+  accelerationRms: number;
+  intensity01: number;
+  movementAmplitudeRms: number;
+  speedMps: number;
+  confidence01: number;
+}
+
+interface Measurement extends Evidence {
+  /** Whether the recent samples sufficed to measure an amplitude at all. */
+  covered: boolean;
+}
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
@@ -50,67 +85,6 @@ function clamp01(value: number): number {
 function smoothstep(edge0: number, edge1: number, value: number): number {
   const x = clamp01((value - edge0) / (edge1 - edge0));
   return x * x * (3 - 2 * x);
-}
-
-function biquadCoefficients(kind: 'lowpass' | 'highpass', sampleHz: number, cutoffHz: number): BiquadCoefficients {
-  const w0 = (2 * Math.PI * cutoffHz) / sampleHz;
-  const sine = Math.sin(w0);
-  const cosine = Math.cos(w0);
-  const alpha = sine / (2 * BUTTERWORTH_Q);
-  const a0 = 1 + alpha;
-  if (kind === 'lowpass') {
-    return {
-      b0: ((1 - cosine) / 2) / a0,
-      b1: (1 - cosine) / a0,
-      b2: ((1 - cosine) / 2) / a0,
-      a1: (-2 * cosine) / a0,
-      a2: (1 - alpha) / a0,
-    };
-  }
-  return {
-    b0: ((1 + cosine) / 2) / a0,
-    b1: -(1 + cosine) / a0,
-    b2: ((1 + cosine) / 2) / a0,
-    a1: (-2 * cosine) / a0,
-    a2: (1 - alpha) / a0,
-  };
-}
-
-class Biquad {
-  private x1 = 0;
-  private x2 = 0;
-  private y1 = 0;
-  private y2 = 0;
-
-  update(input: number, c: BiquadCoefficients): number {
-    const output = c.b0 * input + c.b1 * this.x1 + c.b2 * this.x2 - c.a1 * this.y1 - c.a2 * this.y2;
-    this.x2 = this.x1;
-    this.x1 = input;
-    this.y2 = this.y1;
-    this.y1 = output;
-    return output;
-  }
-
-  reset(): void {
-    this.x1 = this.x2 = this.y1 = this.y2 = 0;
-  }
-}
-
-class CausalBandpass {
-  private readonly highpass = new Biquad();
-  private readonly lowpass = new Biquad();
-
-  update(input: number, dtMs: number): number {
-    const sampleHz = 1000 / Math.max(8, Math.min(120, dtMs));
-    const high = biquadCoefficients('highpass', sampleHz, LOW_CUT_HZ);
-    const low = biquadCoefficients('lowpass', sampleHz, HIGH_CUT_HZ);
-    return this.lowpass.update(this.highpass.update(input, high), low);
-  }
-
-  reset(): void {
-    this.highpass.reset();
-    this.lowpass.reset();
-  }
 }
 
 function trim(entries: TimedValue[], nowMs: number, maxAgeMs: number): void {
@@ -131,142 +105,340 @@ function rms(entries: readonly TimedValue[], nowMs: number, maxAgeMs: number, ce
   return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
 }
 
-function coherentRms(entries: readonly TimedValue[], nowMs: number, maxAgeMs: number, frequencyHz: number): number {
-  const window = entries.filter((entry) => nowMs - entry.t <= maxAgeMs);
-  if (window.length < 3 || frequencyHz <= 0) return 0;
-  const mean = window.reduce((sum, entry) => sum + entry.value, 0) / window.length;
-  let cosine = 0;
-  let sine = 0;
-  for (const entry of window) {
-    const phase = 2 * Math.PI * frequencyHz * (entry.t / 1000);
-    const value = entry.value - mean;
-    cosine += value * Math.cos(phase);
-    sine += value * Math.sin(phase);
+function solve3(matrix: readonly (readonly number[])[], rhs: readonly number[]): number[] | undefined {
+  const rows = matrix.map((row, index) => [row[0]!, row[1]!, row[2]!, rhs[index]!]);
+  for (let column = 0; column < 3; column += 1) {
+    let pivot = column;
+    for (let row = column + 1; row < 3; row += 1) {
+      if (Math.abs(rows[row]![column]!) > Math.abs(rows[pivot]![column]!)) pivot = row;
+    }
+    if (Math.abs(rows[pivot]![column]!) < 1e-10) return undefined;
+    if (pivot !== column) {
+      const temporary = rows[column]!;
+      rows[column] = rows[pivot]!;
+      rows[pivot] = temporary;
+    }
+    for (let row = 0; row < 3; row += 1) {
+      if (row === column) continue;
+      const factor = rows[row]![column]! / rows[column]![column]!;
+      for (let index = column; index < 4; index += 1) rows[row]![index]! -= factor * rows[column]![index]!;
+    }
   }
-  cosine /= window.length;
-  sine /= window.length;
-  return Math.SQRT2 * Math.hypot(cosine, sine);
+  return rows.map((row, index) => row[3]! / row[index]!);
 }
+
+function frobeniusCondition3(matrix: readonly (readonly number[])[]): number | undefined {
+  const columns = [
+    solve3(matrix, [1, 0, 0]),
+    solve3(matrix, [0, 1, 0]),
+    solve3(matrix, [0, 0, 1]),
+  ];
+  if (columns.some((column) => column === undefined)) return undefined;
+  const norm = (values: readonly number[]) => Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+  const matrixNorm = norm(matrix.flat());
+  const inverseNorm = norm(columns.flatMap((column) => column!));
+  return matrixNorm * inverseNorm;
+}
+
+/** Least-squares sinusoid at one frequency; the intercept keeps posture out of the fit. */
+function harmonicFit(window: readonly TimedValue[], frequencyHz: number): { rms: number; r2: number } | undefined {
+  const originMs = (window[0]!.t + window[window.length - 1]!.t) / 2;
+  let n = 0;
+  let sumC = 0;
+  let sumS = 0;
+  let sumCC = 0;
+  let sumCS = 0;
+  let sumSS = 0;
+  let sumY = 0;
+  let sumCY = 0;
+  let sumSY = 0;
+  let sumYY = 0;
+  for (const entry of window) {
+    const phase = (2 * Math.PI * frequencyHz * (entry.t - originMs)) / 1000;
+    const cosine = Math.cos(phase);
+    const sine = Math.sin(phase);
+    const value = entry.value;
+    n += 1;
+    sumC += cosine;
+    sumS += sine;
+    sumCC += cosine * cosine;
+    sumCS += cosine * sine;
+    sumSS += sine * sine;
+    sumY += value;
+    sumCY += cosine * value;
+    sumSY += sine * value;
+    sumYY += value * value;
+  }
+  const normal = [
+    [n, sumC, sumS],
+    [sumC, sumCC, sumCS],
+    [sumS, sumCS, sumSS],
+  ];
+  const condition = frobeniusCondition3(normal);
+  if (condition === undefined || condition > MAX_HARMONIC_CONDITION) return undefined;
+  const fit = solve3(normal, [sumY, sumCY, sumSY]);
+  if (!fit) return undefined;
+  const total = sumYY - (sumY * sumY) / n;
+  const residual = sumYY - fit[0]! * sumY - fit[1]! * sumCY - fit[2]! * sumSY;
+  return { rms: Math.hypot(fit[1]!, fit[2]!) / Math.SQRT2, r2: total > 1e-12 ? 1 - residual / total : 0 };
+}
+
+/** Displacement RMS over the recent window, or undefined when it holds too little to tell. */
+function harmonicRms(
+  entries: readonly TimedValue[],
+  nowMs: number,
+  windowMs: number,
+  frequencyHz: number,
+): number | undefined {
+  // A camera hitch holds no evidence, so the window reaches back past the longest one inside it.
+  let hitchMs = 0;
+  for (let i = entries.length - 1; i > 0 && nowMs - entries[i]!.t <= windowMs; i -= 1) {
+    const gapMs = entries[i]!.t - entries[i - 1]!.t;
+    if (gapMs > MAX_DERIVATIVE_GAP_MS && gapMs <= MAX_CAMERA_HITCH_MS) hitchMs = Math.max(hitchMs, gapMs);
+  }
+  const reachMs = windowMs + hitchMs;
+  const window = entries.filter((entry) => nowMs - entry.t <= reachMs);
+  if (window.length < MIN_HARMONIC_SAMPLES || frequencyHz <= 0) return undefined;
+  const periodMs = 1000 / frequencyHz;
+  const spanMs = window[window.length - 1]!.t - window[0]!.t;
+  if (spanMs < Math.min(windowMs * 0.65, periodMs * 0.7)) return undefined;
+  return harmonicFit(window, frequencyHz)?.rms;
+}
+
+/**
+ * A sprint on a slow camera, fitted to the observed timestamps: a single sinusoid has to explain
+ * the whole history, so every cycle in it repeats. Silent on faster cameras.
+ */
+function sparseSprint(entries: readonly TimedValue[]): { frequencyHz: number; r2: number } | undefined {
+  if (entries.length < MIN_SPRINT_SAMPLES) return undefined;
+  const intervals = entries.slice(1).map((entry, i) => entry.t - entries[i]!.t);
+  const spanMs = entries[entries.length - 1]!.t - entries[0]!.t;
+  const typicalMs = median(intervals);
+  if (spanMs < MIN_SPRINT_SPAN_MS || typicalMs <= SPARSE_INTERVAL_MS) return undefined;
+  if (Math.max(...intervals) > MAX_CAMERA_HITCH_MS) return undefined;
+  const maxHz = Math.min(1000 / MIN_PERIOD_MS, (MAX_CYCLES_PER_FRAME * 1000) / typicalMs);
+  let best: { frequencyHz: number; r2: number } | undefined;
+  for (let frequencyHz = MIN_SPRINT_HZ; frequencyHz <= maxHz; frequencyHz += SPRINT_SEARCH_STEP_HZ) {
+    const r2 = harmonicFit(entries, frequencyHz)?.r2 ?? 0;
+    if (r2 >= MIN_SPRINT_FIT_R2 && r2 > (best?.r2 ?? 0)) best = { frequencyHz, r2 };
+  }
+  return best;
+}
+
+const ZERO_EVIDENCE: Evidence = {
+  frequencyHz: 0,
+  frequencyMeasured: false,
+  periodicity01: 0,
+  verticalVelocityRms: 0,
+  coherentVerticalVelocityRms: 0,
+  accelerationRms: 0,
+  intensity01: 0,
+  movementAmplitudeRms: 0,
+  speedMps: 0,
+  confidence01: 0,
+};
 
 /**
  * Continuous virtual-speed estimate for running in place. The output is a calibrated game signal,
  * not physical overground speed: horizontal displacement in the room is zero by definition.
  */
 export class ContinuousSpeedEstimator {
-  private readonly verticalFilter = new CausalBandpass();
-  private readonly armFilter = new CausalBandpass();
   private verticalHistory: TimedValue[] = [];
-  private rawVerticalHistory: TimedValue[] = [];
   private verticalVelocityHistory: TimedValue[] = [];
   private armHistory: TimedValue[] = [];
+  private verticalBaseline?: number;
+  private previousVertical?: number;
   private lastSampleAt?: number;
   private lastOutputAt?: number;
-  private previousRawVertical?: number;
+  private suspendedEvidence?: Evidence;
+  private suspensionStartedAtMs?: number;
+  private lastRun?: { evidence: Evidence; atMs: number };
+  private jumpHold?: { evidence: Evidence; untilMs: number };
+  private frequencyMemory?: { frequencyHz: number; periodicity01: number; notAfterMs: number };
   private smoothedSpeedMps = 0;
 
-  update(sample: TorsoVerticalSample | undefined, nowMs: number): ContinuousSpeedReading {
-    if (sample) {
-      const width = Math.max(sample.shoulders.width, 1e-6);
-      const vertical = (sample.shoulders.left + sample.shoulders.right) / 2 / width;
-      const arm =
-        Number.isFinite(sample.shoulders.leftWrist) && Number.isFinite(sample.shoulders.rightWrist)
-          ? (sample.shoulders.leftWrist - sample.shoulders.rightWrist) / width
-          : Number.NaN;
-      const dtMs = this.lastSampleAt === undefined ? 33.3 : nowMs - this.lastSampleAt;
-      if (dtMs > 0 && dtMs <= 150) {
-        const filteredVertical = this.verticalFilter.update(vertical, dtMs);
-        this.verticalHistory.push({ t: nowMs, value: filteredVertical });
-        this.rawVerticalHistory.push({ t: nowMs, value: vertical });
-        if (this.previousRawVertical !== undefined) {
-          this.verticalVelocityHistory.push({
-            t: nowMs,
-            value: (vertical - this.previousRawVertical) / (dtMs / 1000),
-          });
+  update(
+    sample: TorsoVerticalSample | undefined,
+    nowMs: number,
+    options: { suspend?: boolean } = {},
+  ): ContinuousSpeedReading {
+    if (sample && !options.suspend) this.ingest(sample, nowMs);
+
+    let evidence: Evidence;
+    if (options.suspend) {
+      this.suspensionStartedAtMs ??= nowMs;
+      if (!this.suspendedEvidence) {
+        const fresh =
+          this.lastRun && nowMs - this.lastRun.atMs <= JUMP_RECOGNITION_MS ? this.lastRun.evidence : undefined;
+        // Only a fresh measurement starts a hold, so follow-up hops cannot extend one.
+        if (fresh) this.jumpHold = { evidence: fresh, untilMs: nowMs + MAX_JUMP_HOLD_MS };
+        else if (this.jumpHold && nowMs > this.jumpHold.untilMs) this.jumpHold = undefined;
+        this.suspendedEvidence = fresh ?? this.jumpHold?.evidence ?? ZERO_EVIDENCE;
+        if (this.suspendedEvidence.frequencyHz > 0) {
+          this.frequencyMemory = {
+            frequencyHz: this.suspendedEvidence.frequencyHz,
+            periodicity01: this.suspendedEvidence.periodicity01,
+            notAfterMs: nowMs + FREQUENCY_MEMORY_MS,
+          };
+        } else {
+          this.frequencyMemory = undefined;
         }
-        this.previousRawVertical = vertical;
-        if (Number.isFinite(arm)) {
-          this.armHistory.push({ t: nowMs, value: this.armFilter.update(arm, dtMs) });
-        }
-      } else if (dtMs > 150) {
-        this.verticalFilter.reset();
-        this.armFilter.reset();
-        this.previousRawVertical = undefined;
+      } else if (this.frequencyMemory && this.suspendedEvidence.frequencyHz > 0) {
+        this.frequencyMemory.notAfterMs = nowMs + FREQUENCY_MEMORY_MS;
       }
-      this.lastSampleAt = nowMs;
+      const bridging =
+        nowMs - this.suspensionStartedAtMs <= MAX_JUMP_BRIDGE_MS && (!this.jumpHold || nowMs <= this.jumpHold.untilMs);
+      if (!bridging) this.frequencyMemory = undefined;
+      evidence = bridging ? this.suspendedEvidence : ZERO_EVIDENCE;
+    } else {
+      this.suspendedEvidence = undefined;
+      this.suspensionStartedAtMs = undefined;
+      const measured = this.measure(nowMs);
+      if (measured.covered && measured.frequencyMeasured) this.lastRun = { evidence: measured, atMs: nowMs };
+      if (this.jumpHold && (measured.covered || nowMs > this.jumpHold.untilMs)) this.jumpHold = undefined;
+      evidence = this.jumpHold?.evidence ?? measured;
     }
-
-    trim(this.verticalHistory, nowMs, HISTORY_MS);
-    trim(this.rawVerticalHistory, nowMs, VELOCITY_WINDOW_MS);
-    trim(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS);
-    trim(this.armHistory, nowMs, HISTORY_MS);
-
-    const periodicity = analyzePeriodicity(this.verticalHistory, MIN_PERIOD_MS, MAX_PERIOD_MS, {
-      windowMs: HISTORY_MS,
-      minSpanMs: 1200,
-      maxGapMs: 250,
-      interpGapMs: 150,
-      stepMs: 25,
-      maxLagMs: MAX_PERIOD_MS,
-      minTrough: -0.2,
-      minR1: 0,
-      checkStationarity: false,
-    });
-    const frequencyHz = periodicity.periodMs > 0 ? 1000 / periodicity.periodMs : 0;
-    const periodicity01 = clamp01(periodicity.regularity);
-    const rawVerticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
-    const verticalAmplitudeRms = rms(this.verticalHistory, nowMs, AMPLITUDE_WINDOW_MS, true);
-    const armAmplitudeRms = rms(this.armHistory, nowMs, AMPLITUDE_WINDOW_MS, true);
-    const shortVerticalAmplitudeRms = Math.min(
-      rms(this.verticalHistory, nowMs, VELOCITY_WINDOW_MS, true),
-      coherentRms(this.verticalHistory, nowMs, VELOCITY_WINDOW_MS, frequencyHz),
-    );
-    const frequencyCoherentVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * shortVerticalAmplitudeRms : 0;
-    const coherentVerticalVelocityRms = Math.min(rawVerticalVelocityRms, frequencyCoherentVelocityRms);
-    const verticalVelocityRms = rawVerticalVelocityRms;
-    const shortRawVerticalRms = rms(this.rawVerticalHistory, nowMs, VELOCITY_WINDOW_MS, true);
-    const gate =
-      smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
-      smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, shortRawVerticalRms);
-    const effectiveStepM = Math.min(
-      MAX_EFFECTIVE_STEP_M,
-      MIN_EFFECTIVE_STEP_M + VERTICAL_STEP_GAIN_M * verticalAmplitudeRms + ARM_STEP_GAIN_M * armAmplitudeRms,
-    );
-    const speedMps = gate * frequencyHz * effectiveStepM;
-    const accelerationRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * coherentVerticalVelocityRms : 0;
 
     const previousOutputAt = this.lastOutputAt;
     const dtS = previousOutputAt === undefined ? 0 : Math.min(0.5, Math.max(0, (nowMs - previousOutputAt) / 1000));
-    const tau = speedMps > this.smoothedSpeedMps ? TAU_UP_S : shortRawVerticalRms < DISPLACEMENT_GATE_START ? TAU_STOP_S : TAU_DOWN_S;
+    const tau =
+      evidence.speedMps > this.smoothedSpeedMps
+        ? TAU_UP_S
+        : evidence.movementAmplitudeRms < DISPLACEMENT_GATE_START
+          ? TAU_STOP_S
+          : TAU_DOWN_S;
     const alpha = dtS > 0 ? 1 - Math.exp(-dtS / tau) : 0;
-    this.smoothedSpeedMps += (speedMps - this.smoothedSpeedMps) * alpha;
-    if (speedMps === 0 && shortRawVerticalRms < DISPLACEMENT_GATE_START * 0.5 && this.smoothedSpeedMps < 0.01)
+    this.smoothedSpeedMps += (evidence.speedMps - this.smoothedSpeedMps) * alpha;
+    if (evidence.speedMps === 0 && evidence.movementAmplitudeRms < DISPLACEMENT_GATE_START * 0.5 && this.smoothedSpeedMps < 0.01)
       this.smoothedSpeedMps = 0;
     this.lastOutputAt = nowMs;
 
     return {
       measuredAtMs: nowMs,
-      cadenceSpm: frequencyHz * 60,
+      cadenceSpm: evidence.frequencyHz * 60,
+      periodicity01: evidence.periodicity01,
+      verticalVelocityRms: evidence.verticalVelocityRms,
+      coherentVerticalVelocityRms: evidence.coherentVerticalVelocityRms,
+      accelerationRms: evidence.accelerationRms,
+      intensity01: evidence.intensity01,
+      speedMps: evidence.speedMps,
+      smoothedSpeedMps: this.smoothedSpeedMps,
+      confidence01: evidence.confidence01,
+    };
+  }
+
+  /** Drops already-ingested ascent frames when a jump is recognized slightly after takeoff. */
+  discardSince(startMs: number): void {
+    this.verticalHistory = this.verticalHistory.filter((entry) => entry.t < startMs);
+    this.verticalVelocityHistory = this.verticalVelocityHistory.filter((entry) => entry.t < startMs);
+    this.armHistory = this.armHistory.filter((entry) => entry.t < startMs);
+  }
+
+  private ingest(sample: TorsoVerticalSample, nowMs: number): void {
+    const width = Math.max(sample.shoulders.width, 1e-6);
+    const midpoint = (sample.shoulders.left + sample.shoulders.right) / 2;
+    const baseline = this.verticalBaseline ?? midpoint;
+    const vertical = (midpoint - baseline) / width;
+    const dtMs = this.lastSampleAt === undefined ? 0 : nowMs - this.lastSampleAt;
+
+    if (this.verticalBaseline === undefined) this.verticalBaseline = midpoint;
+    else if (dtMs > 0) {
+      const baselineDtS = Math.min(dtMs, MAX_BASELINE_STEP_MS) / 1000;
+      const follow = 1 - Math.exp(-baselineDtS / BASELINE_TAU_S);
+      this.verticalBaseline += (midpoint - this.verticalBaseline) * follow;
+    }
+
+    this.verticalHistory.push({ t: nowMs, value: vertical });
+    if (this.previousVertical !== undefined && dtMs > 0 && dtMs <= MAX_DERIVATIVE_GAP_MS) {
+      this.verticalVelocityHistory.push({ t: nowMs, value: (vertical - this.previousVertical) / (dtMs / 1000) });
+    }
+    this.previousVertical = vertical;
+
+    const arm =
+      Number.isFinite(sample.shoulders.leftWrist) && Number.isFinite(sample.shoulders.rightWrist)
+        ? (sample.shoulders.leftWrist - sample.shoulders.rightWrist) / width
+        : Number.NaN;
+    if (Number.isFinite(arm)) this.armHistory.push({ t: nowMs, value: arm });
+    this.lastSampleAt = nowMs;
+  }
+
+  private measure(nowMs: number): Measurement {
+    trim(this.verticalHistory, nowMs, HISTORY_MS);
+    trim(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS);
+    trim(this.armHistory, nowMs, HISTORY_MS);
+
+    const memoryForGap = this.frequencyMemory && nowMs <= this.frequencyMemory.notAfterMs ? this.frequencyMemory : undefined;
+    const periodicity = analyzePeriodicity(this.verticalHistory, MIN_PERIOD_MS, MAX_PERIOD_MS, {
+      windowMs: HISTORY_MS,
+      minSpanMs: 1200,
+      maxGapMs: memoryForGap ? 700 : MAX_CAMERA_HITCH_MS,
+      minObservedCoverage: PERIODICITY_MIN_OBSERVED_COVERAGE,
+      minPairCoverage: PERIODICITY_MIN_PAIR_COVERAGE,
+      interpGapMs: MAX_INTERP_GAP_MS,
+      stepMs: 25,
+      maxLagMs: MAX_PERIOD_MS,
+      minTrough: -0.2,
+      minR1: 0.2,
+      checkStationarity: true,
+    });
+    const sprint = sparseSprint(this.verticalHistory);
+    const measuredFrequencyHz =
+      sprint?.frequencyHz ?? (periodicity.periodic && periodicity.periodMs > 0 ? 1000 / periodicity.periodMs : 0);
+    const memory = memoryForGap;
+    const frequencyHz = measuredFrequencyHz || memory?.frequencyHz || 0;
+    const periodicity01 = measuredFrequencyHz
+      ? clamp01(sprint?.r2 ?? periodicity.regularity)
+      : memory
+        ? clamp01(memory.periodicity01)
+        : 0;
+
+    const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
+    const harmonicWindowMs =
+      frequencyHz > 0
+        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / frequencyHz))
+        : MIN_HARMONIC_WINDOW_MS;
+    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, frequencyHz);
+    const verticalAmplitudeRms = amplitudeRms ?? 0;
+    const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
+    const gate =
+      smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
+      smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
+    const effectiveStepM = Math.min(
+      MAX_EFFECTIVE_STEP_M,
+      MIN_EFFECTIVE_STEP_M + VERTICAL_STEP_GAIN_M * verticalAmplitudeRms + ARM_STEP_GAIN_M * armAmplitudeRms,
+    );
+    const speedMps = gate * frequencyHz * effectiveStepM;
+    const coherentVerticalVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
+    const accelerationRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * coherentVerticalVelocityRms : 0;
+
+    return {
+      frequencyHz,
+      frequencyMeasured: measuredFrequencyHz > 0,
       periodicity01,
       verticalVelocityRms,
       coherentVerticalVelocityRms,
       accelerationRms,
       intensity01: clamp01(accelerationRms / INTENSITY_FULL_ACCELERATION),
+      movementAmplitudeRms: verticalAmplitudeRms,
       speedMps,
-      smoothedSpeedMps: this.smoothedSpeedMps,
       confidence01: gate,
+      covered: amplitudeRms !== undefined,
     };
   }
 
   reset(): void {
-    this.verticalFilter.reset();
-    this.armFilter.reset();
     this.verticalHistory = [];
-    this.rawVerticalHistory = [];
     this.verticalVelocityHistory = [];
     this.armHistory = [];
+    this.verticalBaseline = undefined;
+    this.previousVertical = undefined;
     this.lastSampleAt = undefined;
     this.lastOutputAt = undefined;
-    this.previousRawVertical = undefined;
+    this.suspendedEvidence = undefined;
+    this.suspensionStartedAtMs = undefined;
+    this.lastRun = undefined;
+    this.jumpHold = undefined;
+    this.frequencyMemory = undefined;
     this.smoothedSpeedMps = 0;
   }
 }

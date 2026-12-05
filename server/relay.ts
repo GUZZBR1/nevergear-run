@@ -71,7 +71,8 @@ export function sameOrigin(request: Pick<IncomingMessage, 'headers'>): boolean {
   }
 }
 
-export function attachRelay(server: UpgradeSource): void {
+/** `soleUpgrader`: nothing else on this server answers upgrades, so other paths are closed, not left hanging. */
+export function attachRelay(server: UpgradeSource, soleUpgrader = false): void {
   // No automatic pongs: browsers never ping, and replies would queue outside the backlog check.
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES, autoPong: false });
   const peers = new Map<number, WebSocket>();
@@ -81,8 +82,10 @@ export function attachRelay(server: UpgradeSource): void {
   let nextOrder = 1;
 
   server.on('upgrade', (request, socket, head) => {
+    // Node leaves an upgraded socket without an error listener: a reset would take the server down.
+    socket.on('error', () => socket.destroy());
     // Other upgrade paths belong to someone else, such as Vite's hot reload.
-    if (!isRelayPath(request.url)) return;
+    if (!isRelayPath(request.url)) return void (soleUpgrader && socket.destroy());
     if (!sameOrigin(request) || peers.size >= MAX_PLAYERS) return void socket.destroy();
     sockets.handleUpgrade(request, socket, head, (client) => {
       const id = nextId++;
