@@ -85,7 +85,7 @@ export class RunPipeline {
     const lost = tracking.state === 'lost' || now - this.missingSince >= LOST_AFTER_MS;
     const state: TrackingState = lost ? 'lost' : 'degraded';
     const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
-    const continuous = this.continuousSpeed.update(undefined, now);
+    const continuous = this.continuousSpeed.update(undefined, now, { suspend: this.jump.suppressesCadence(now) });
     const controls = { ...this.coasted(now), trackingState: state };
     if (lost) this.forget();
     return { controls, locomotion, continuous, events };
