@@ -9,14 +9,16 @@ const BATCH_FRAMES = 300;
  * comes back from `push` as a complete `{ label, frames }` file, and recording goes on in a new one.
  */
 export class Recorder {
+  private readonly label: string;
+  private readonly partChars: number;
   private batches: Blob[] = [];
   private pending: string[] = [];
   private chars = 0;
 
-  constructor(
-    private readonly label: string,
-    private readonly partChars = PART_CHARS,
-  ) {}
+  constructor(label: string, partChars = PART_CHARS) {
+    this.label = label;
+    this.partChars = partChars;
+  }
 
   push(snapshot: PoseSnapshot): Blob | undefined {
     const frame = JSON.stringify({ snapshot });

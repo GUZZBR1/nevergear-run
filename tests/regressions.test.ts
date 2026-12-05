@@ -141,4 +141,88 @@ describe('walking with a flickering head', () => {
       out = detector.update(t, 0.5 + 0.018 * Math.sin((2 * Math.PI * t) / 1100), 0.3 + 0.02 * Math.sin(t / 60), 0.14);
     expect(out.walking).toBe(false);
   });
+
+  it('handles head = NaN with default shoulders argument and backward timestamps without NaN', () => {
+    const detector = new WalkDetector();
+    const cycle = 120_000 / 110;
+    let out = detector.update(0, 0.5, Number.NaN, 0.14);
+    for (let t = 33; t <= 5000; t += 33) {
+      out = detector.update(t, 0.5 + 0.018 * Math.sin((2 * Math.PI * t) / cycle), Number.NaN, 0.14);
+    }
+    expect(out.walking).toBe(true);
+    const reversed = detector.update(1000, 0.6, Number.NaN, 0.14);
+    expect(Number.isFinite(reversed.spm)).toBe(true);
+  });
+});
+
+describe('rapid hops, airborne knee switches, and post-jump sprint pace', () => {
+  const WIDTH = 0.14 * (1280 / 720);
+
+  it('stops running when a bounce run turns into rapid 550 ms pogo-hops (< AIRBORNE_MS)', () => {
+    const results = drive((t) => {
+      if (t < 4000) return poseWithHipBounce(t, 0.15 - 0.09 * Math.sin((2 * Math.PI * 2.8 * t) / 1000) * WIDTH);
+      const since = (t - 4000) % 550;
+      const rise = since < 400 ? 0.7 * Math.sin((Math.PI * since) / 400) : 0;
+      return poseWithHipBounce(t, 0.15 - rise * WIDTH);
+    }, 18_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(10);
+    expect(results.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0)).toEqual([]);
+  });
+
+  it('stops running when a knee run turns into rapid 550 ms pogo-hops', () => {
+    const results = drive((t) => {
+      if (t < 5000) return kneeRunWithJump(t);
+      const since = (t - 5000) % 550;
+      const rise = since < 400 ? 0.12 * Math.sin((Math.PI * since) / 400) : 0;
+      const base = pose(t);
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+    }, 18_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(10);
+    expect(results.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0)).toEqual([]);
+  });
+
+  it('does not count airborne knee switches during ascent or late descent as strides', () => {
+    const ascent = drive((t) => {
+      if (t < 5000) {
+        const lift = 0.12 * Math.sin((2 * Math.PI * t) / 800);
+        const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+        return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.15 })) };
+      }
+      const since = (t - 5000) % 1200;
+      const rise = since < 800 ? 0.15 * Math.sin((Math.PI * since) / 800) : 0;
+      const kneeLeft = since >= 90 && since < 150 ? 0.12 : 0;
+      const kneeRight = since >= 150 && since < 210 ? 0.12 : 0;
+      const base = pose(t, { kneeLeft, kneeRight });
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.15 - rise })) };
+    }, 18_000);
+    expect(ascent.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0)).toEqual([]);
+
+    const lateDescent = drive((t) => {
+      if (t < 5000) {
+        const lift = 0.12 * Math.sin((2 * Math.PI * t) / 800);
+        const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+        return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.15 })) };
+      }
+      const since = (t - 5000) % 1300;
+      const rise = since < 950 ? 0.16 * Math.sin((Math.PI * since) / 950) : 0;
+      const kneeLeft = since >= 760 && since < 840 ? 0.12 : 0;
+      const kneeRight = since >= 840 && since < 885 ? 0.12 : 0;
+      const base = pose(t, { kneeLeft, kneeRight });
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.15 - rise })) };
+    }, 18_000);
+    expect(lateDescent.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0)).toEqual([]);
+  });
+
+  it('preserves pre-jump 200 spm pace during the landing refill of a bounce sprint', () => {
+    const results = drive((t) => {
+      const jumping = t > 4000 && t < 4500;
+      const rise = jumping
+        ? 0.7 * Math.sin((Math.PI * (t - 4000)) / 500)
+        : 0.09 * Math.sin((2 * Math.PI * (200 / 60) * t) / 1000);
+      return poseWithHipBounce(t, 0.15 - rise * WIDTH);
+    }, 6000);
+    expect(results.some((r) => r.events.some((e) => e.type === 'jump'))).toBe(true);
+    const afterJump = results.filter((r) => r.time >= 4000 && r.time <= 5800);
+    expect(Math.min(...afterJump.map((r) => r.controls.cadenceSpm))).toBeGreaterThan(185);
+  });
 });

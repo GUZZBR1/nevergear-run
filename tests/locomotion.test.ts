@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LocomotionAnalyzer } from '../src/detector/locomotion.ts';
 import { TorsoVerticalChannel } from '../src/detector/torsoVertical.ts';
-import { pose, poseWithHipBounce } from './fixtures/syntheticPose';
+import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
 
 function harness() {
   const channel = new TorsoVerticalChannel();

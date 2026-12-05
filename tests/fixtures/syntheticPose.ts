@@ -85,28 +85,6 @@ export function pose(
   };
 }
 
-export function rotateWorldYaw(snapshot: ReturnType<typeof pose>, radians: number) {
-  const cosine = Math.cos(radians);
-  const sine = Math.sin(radians);
-  return {
-    ...snapshot,
-    worldLandmarks: snapshot.worldLandmarks.map((point) => ({
-      ...point,
-      x: point.x * cosine + point.z * sine,
-      z: -point.x * sine + point.z * cosine,
-    })),
-  };
-}
-
-export function poseWithWorldShoulderWidth(timestampMs: number, width: number, wristOffset = 0.1) {
-  const snapshot = pose(timestampMs);
-  const world = [...snapshot.worldLandmarks];
-  world[11] = { ...world[11]!, x: width / 2 };
-  world[12] = { ...world[12]!, x: -width / 2 };
-  world[16] = { ...world[16]!, x: -width / 2 - wristOffset };
-  return { ...snapshot, worldLandmarks: world };
-}
-
 /** Translates the torso core (shoulders + hips) in image space, torso height unchanged. */
 export function poseWithHipBounce(timestampMs: number, hipYOffset: number, confidence?: number, hipXOffset = 0) {
   const snapshot = pose(timestampMs, { confidence });
