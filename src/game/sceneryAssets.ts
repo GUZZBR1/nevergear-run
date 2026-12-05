@@ -67,7 +67,11 @@ function bake(root: THREE.Object3D, skip?: THREE.Object3D): Part[] {
     node.children.forEach(visit);
   };
   visit(root);
-  return [...groups].map(([map, parts]) => ({ geometry: mergeGeometries(parts), map }));
+  return [...groups].map(([map, parts]) => {
+    const geometry = mergeGeometries(parts);
+    parts.forEach((p) => p.dispose());
+    return { geometry, map };
+  });
 }
 
 /** Centres a geometry on the ground and scales it to one unit of height or of width. */

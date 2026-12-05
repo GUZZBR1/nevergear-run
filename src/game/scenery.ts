@@ -469,7 +469,7 @@ export function scatterUndergrowth(map: TrailMap, kind: 'bush' | 'rock'): Tree[]
   const wanted: Record<ZoneId, number> = kind === 'bush'
     ? { village: 20, bridge: 8, forest: 160, tunnel: 15, cliffs: 40, coast: 40 }
     : { village: 4, bridge: 10, forest: 35, tunnel: 15, cliffs: 40, coast: 35 };
-  const dressing = placeDressing(map);
+  const blockers = [...placeDressing(map), ...placeLandmarks(map)];
   const found: Tree[] = [];
   for (const zone of ZONES) {
     for (let count = 0, tries = 0; count < wanted[zone.id] && tries < wanted[zone.id] * 20; tries += 1) {
@@ -481,7 +481,7 @@ export function scatterUndergrowth(map: TrailMap, kind: 'bush' | 'rock'): Tree[]
       const scale = (kind === 'bush' ? 0.9 : 0.8) + random() * 1.3;
       const yaw = random() * Math.PI * 2;
       const tint = random();
-      if (y < TREE_MIN_GROUND || dressing.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.radius + scale)) continue;
+      if (y < TREE_MIN_GROUND || blockers.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.radius + scale)) continue;
       let blocked = false;
       map.near(p.x, p.z, 17, (sample, d) => {
         if (d < TREE_EXCLUSION || (sample.zone === 'tunnel' && d < 16)) blocked = true;
@@ -494,10 +494,10 @@ export function scatterUndergrowth(map: TrailMap, kind: 'bush' | 'rock'): Tree[]
   return found;
 }
 
-/** The map's forest, minus the few trees that would grow through the start and finish dressing. */
+/** The map's forest, minus the trees that would grow through the start/finish dressing or landmarks. */
 export function standingTrees(map: TrailMap): Tree[] {
-  const dressing = placeDressing(map);
-  return map.trees.filter((t) => !dressing.some((q) => Math.hypot(q.x - t.x, q.z - t.z) < q.radius + 1.2));
+  const blockers = [...placeDressing(map), ...placeLandmarks(map)];
+  return map.trees.filter((t) => !blockers.some((q) => Math.hypot(q.x - t.x, q.z - t.z) < q.radius + 1.2));
 }
 
 /** One instanced draw per model, all sharing a material; `tint` varies the shade. */
@@ -592,7 +592,7 @@ export function placeLandmarks(map: TrailMap): LandmarkPlacement[] {
     yaw: 0,
     radius: 4.5,
     groundY: lhGround,
-    topY: lhGround + 20,
+    topY: lhGround + 21.2,
   };
 
   // 3. Pier: extends from the shoreline out over the sea along the seaward side of s = 1170.

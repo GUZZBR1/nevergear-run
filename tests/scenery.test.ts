@@ -48,6 +48,9 @@ describe('scenery layout', () => {
     expect(pier.y).toBeGreaterThan(0.5);
     expect(map.terrain.heightAt(pier.endX!, pier.endZ!)).toBeLessThan(-2);
     expect(roadDistance(pier.endX!, pier.endZ!) - pier.radius).toBeGreaterThanOrEqual(DRESSING_CLEARANCE);
+
+    for (const tree of standingTrees(map))
+      for (const lm of landmarks) expect(Math.hypot(tree.x - lm.x, tree.z - lm.z), lm.id).toBeGreaterThanOrEqual(lm.radius + 1.2);
   });
 
   it('dresses the line clear of the road and of the spectators, standing on the ground', () => {
@@ -65,7 +68,7 @@ describe('scenery layout', () => {
     }
     for (const tree of standingTrees(map))
       for (const p of dressing) expect(Math.hypot(tree.x - p.x, tree.z - p.z)).toBeGreaterThanOrEqual(p.radius + 1.2);
-    expect(map.trees.length - standingTrees(map).length).toBeLessThan(15);
+    expect(map.trees.length - standingTrees(map).length).toBeLessThan(30);
   });
 
   it('floats boats and buoys on open water', () => {

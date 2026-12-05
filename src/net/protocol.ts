@@ -31,7 +31,7 @@ export type ServerMessage =
   | { t: 'finish'; id: number; order: number; you: boolean }
   | { t: 'state'; id: number; d: WireState };
 
-export const packAppearance = (a: Appearance): number => CHARACTERS.findIndex(({ id }) => id === a.character);
+export const packAppearance = (a: Appearance): number => Math.max(0, CHARACTERS.findIndex(({ id }) => id === a.character));
 
 export const unpackAppearance = (value: number): Appearance => ({
   character: CHARACTERS[value]?.id ?? DEFAULT_APPEARANCE.character,
