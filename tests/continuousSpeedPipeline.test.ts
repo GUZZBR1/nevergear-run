@@ -196,4 +196,39 @@ describe('continuous speed in the run pipeline', () => {
     const postFlight = readings.find((r) => r.t >= jumpedAt! + 700)!;
     expect(postFlight.speedMps).toBe(0);
   });
+
+  it('preserves speed when a shoulder-only runner jumps and resumes 4 Hz oscillation on landing', () => {
+    const pipeline = new RunPipeline();
+    const width = 0.14 * (1280 / 720);
+    const hiddenLegs = [25, 26, 27, 28];
+    let jumpedAt: number | undefined;
+    const readings: { t: number; speedMps: number; smoothedSpeedMps: number; cadenceSpm: number }[] = [];
+
+    for (let t = 0; t <= 7000; t += 33) {
+      const offset =
+        t >= 4000 && t < 4500
+          ? -0.7 * width * Math.sin((Math.PI * (t - 4000)) / 500)
+          : 0.012 * width * Math.sin((2 * Math.PI * 4 * t) / 1000);
+      const base = pose(t, { hiddenLandmarks: hiddenLegs });
+      const frame = {
+        ...base,
+        landmarks: base.landmarks.map((p, i) => ([0, 11, 12, 23, 24].includes(i) ? { ...p, y: p.y + 0.15 + offset } : p)),
+      };
+      const result = pipeline.update(frame);
+      if (result.events.some((e) => e.type === 'jump')) jumpedAt ??= t;
+      readings.push({
+        t,
+        speedMps: result.continuous.speedMps,
+        smoothedSpeedMps: result.continuous.smoothedSpeedMps,
+        cadenceSpm: result.locomotion.cadenceSpm,
+      });
+    }
+
+    expect(jumpedAt).toBeDefined();
+    expect(readings.every((r) => r.cadenceSpm === 0)).toBe(true);
+    const landingAndResume = readings.filter((r) => r.t >= 4500 && r.t <= 6500);
+    expect(Math.min(...landingAndResume.map((r) => r.smoothedSpeedMps))).toBeGreaterThan(3);
+    const postSuspension = readings.filter((r) => r.t >= 4950 && r.t <= 6500);
+    expect(Math.min(...postSuspension.map((r) => r.speedMps))).toBeGreaterThan(4);
+  });
 });

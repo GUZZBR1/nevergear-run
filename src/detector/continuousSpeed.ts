@@ -33,6 +33,8 @@ const DISPLACEMENT_GATE_START = 0.0025;
  * does not open it; keeping this low is what lets a fast, low-bouncing runner register at all.
  */
 const DISPLACEMENT_GATE_FULL = 0.0045;
+/** Raw vertical RMS above which unperiodic shoulder motion (hops, jolts) vetoes corroboration. */
+const APERIODIC_VETO_RMS_SW = 0.02;
 /**
  * Independent cadence evidence (strides, alternating knees, weight transfer) corroborates a
  * shoulder measurement when the two cadences agree within this ratio. Shoulder bounce reads one
@@ -98,6 +100,8 @@ const MAX_JUMP_BRIDGE_MS = 700;
  * landing that turns out to be a stop or a follow-up hop lapses on schedule.
  */
 const MAX_JUMP_HOLD_MS = 1200;
+/** Minimum grounded time after landing before a quiet shoulder channel ends a shoulder-only hold. */
+const POST_LANDING_SETTLE_MS = 95;
 /** A jump is recognized after takeoff, when the ascent may already have spoilt the measurement. */
 const JUMP_RECOGNITION_MS = 250;
 /** Above this frame interval, straight chords between samples start to bend a sprint's period. */
@@ -374,7 +378,7 @@ export class ContinuousSpeedEstimator {
   private suspendedEvidence?: Evidence;
   private suspensionStartedAtMs?: number;
   private lastRun?: { evidence: Evidence; atMs: number };
-  private jumpHold?: { evidence: Evidence; untilMs: number; lastStrideAtMs: number };
+  private jumpHold?: { evidence: Evidence; untilMs: number; lastStrideAtMs: number; landedAtMs?: number };
   private frequencyMemory?: { frequencyHz: number; periodicity01: number; notAfterMs: number };
   private smoothedSpeedMps = 0;
 
@@ -397,7 +401,11 @@ export class ContinuousSpeedEstimator {
       // A bridge that collapses in flight ends the hold with it: the tracker saw the follow-up
       // hop's edge (or ran out of grounded support) and withdrew the assumed pace, so the
       // remembered speed stops pretending the run continues.
-      if (options.bridgeWithdrawn) this.jumpHold = undefined;
+      if (options.bridgeWithdrawn) {
+        this.jumpHold = undefined;
+        this.suspendedEvidence = ZERO_EVIDENCE;
+        this.frequencyMemory = undefined;
+      }
       if (!this.suspendedEvidence) {
         const fresh =
           this.lastRun && nowMs - this.lastRun.atMs <= JUMP_RECOGNITION_MS ? this.lastRun.evidence : undefined;
@@ -443,14 +451,19 @@ export class ContinuousSpeedEstimator {
       // stale. Those same strides re-arm the bounded timeout while the knee window refills; a
       // landing that turns out to be a stop, or a follow-up hop, simply lets it lapse.
       const freshCadenceOffered =
-        measured.frequencyMeasured ||
+        (measured.covered && measured.frequencyMeasured && measured.confidence01 > 0) ||
         (options.groundedSteps === true &&
           options.corroborated !== undefined &&
           options.corroborated.source !== 'assumed' &&
           options.corroborated.cadenceSpm > 0 &&
           options.corroborated.confidence01 > 0);
       if (this.jumpHold) {
-        if (freshCadenceOffered || options.bridgeWithdrawn || nowMs > this.jumpHold.untilMs)
+        this.jumpHold.landedAtMs ??= nowMs;
+        const postLandingQuiet =
+          !options.corroborated &&
+          nowMs - this.jumpHold.landedAtMs >= POST_LANDING_SETTLE_MS &&
+          rms(this.verticalHistory, nowMs, POST_LANDING_SETTLE_MS, true) < DISPLACEMENT_GATE_START;
+        if (freshCadenceOffered || options.bridgeWithdrawn || postLandingQuiet || nowMs > this.jumpHold.untilMs)
           this.jumpHold = undefined;
         else if (
           options.groundedStrideAtMs !== undefined &&
@@ -584,8 +597,9 @@ export class ContinuousSpeedEstimator {
         : MIN_HARMONIC_WINDOW_MS;
     const verticalEnergyRms = rms(this.verticalHistory, nowMs, Math.min(energyWindowMs, 1000), true);
     const shoulderQuiet = verticalEnergyRms < DISPLACEMENT_GATE_FULL;
+    const shoulderAperiodicVeto = verticalEnergyRms >= APERIODIC_VETO_RMS_SW;
     const corroboration =
-      corroboratedHz > 0 && (shoulderFrequencyHz > 0 ? cadenceAgrees || shoulderQuiet : shoulderQuiet);
+      corroboratedHz > 0 && (shoulderFrequencyHz > 0 ? cadenceAgrees || shoulderQuiet : !shoulderAperiodicVeto);
     // When corroboration wins over a faint disagreeing fit, the corroborated cadence — not the
     // subharmonic artifact — is the step rate.
     const shoulderAdopted = shoulderFrequencyHz > 0 && (!corroboration || cadenceAgrees);
@@ -606,11 +620,14 @@ export class ContinuousSpeedEstimator {
       : corroboration
         ? (corroborated?.confidence01 ?? 0)
         : 0;
-    const displacementGate = smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
+    const displacementGate = shoulderAdopted
+      ? smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms)
+      : 0;
     const gate =
       smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
       Math.max(displacementGate, corroboration ? (corroborated?.confidence01 ?? 0) : 0);
-    const coherentVerticalVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
+    const coherentVerticalVelocityRms =
+      shoulderAdopted && frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
     const { speedMps, stepLengthM, effort01 } = virtualSpeedMps({
       frequencyHz,
       coherentVerticalVelocitySwPerS: coherentVerticalVelocityRms,

@@ -62,6 +62,29 @@ describe('jump in a run seen only in the knees', () => {
     expect(settled.every((r) => r.continuous.smoothedSpeedMps > 0.5)).toBe(true);
   });
 
+  it('keeps running speed during a knee run with mild irregular shoulder wobble, while still vetoing strong jolts', () => {
+    const width = 0.14 * (1280 / 720);
+    const wobble = drive((t) => {
+      const lift = 0.12 * Math.sin((2 * Math.PI * t) / 800);
+      const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+      const irregular =
+        0.012 * width * 0.66 * (Math.sin((2 * Math.PI * t) / 473) + Math.sin((2 * Math.PI * t) / 289));
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - irregular })) };
+    }, 4800).filter((r) => r.time > 3000);
+    expect(wobble.every((r) => r.locomotion.cadenceSpm > 100)).toBe(true);
+    expect(wobble.every((r) => r.continuous.smoothedSpeedMps > 1)).toBe(true);
+
+    let state = 1;
+    const jolts = drive((t) => {
+      const lift = 0.12 * Math.sin((2 * Math.PI * t) / 800);
+      const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+      state = (state * 48271) % 2147483647;
+      const jolt = 0.25 * width * (state / 2147483647 - 0.5);
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - jolt })) };
+    }, 4800).filter((r) => r.time > 3000);
+    expect(jolts.every((r) => r.continuous.smoothedSpeedMps < 0.2)).toBe(true);
+  });
+
   it('carries the run speed over the landing while the knee window refills', () => {
     // The tracker's bridge publishes an assumed pace after landing: the pre-jump speed must
     // stand until the knee rhythm is measured again — no confidence dip to ~0.4 m/s.
@@ -226,6 +249,12 @@ describe('rapid hops, airborne knee switches, and post-jump sprint pace', () => 
       return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
     }, 18_000);
     expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(10);
+    const firstJumpAt = results.find((r) => r.events.some((e) => e.type === 'jump'))!.time;
+    const secondHopCollapsed = results.find(
+      (r) => r.time > firstJumpAt && r.time < firstJumpAt + 700 && r.locomotion.cadenceSpm === 0,
+    );
+    expect(secondHopCollapsed).toBeDefined();
+    expect(secondHopCollapsed!.continuous.speedMps).toBe(0);
     expect(results.filter((r) => r.time > 10_000 && r.controls.sprintSpeed01 > 0)).toEqual([]);
   });
 

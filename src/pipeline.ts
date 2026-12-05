@@ -72,7 +72,7 @@ export class RunPipeline {
       // the cadence when shoulder bounce is light or absent. The measurement source travels
       // with it because the 'assumed' bridge pace is a prediction, not a measurement.
       const hasCadence = reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0;
-      const bridgeWithdrawn = !hasCadence && (!cadenceSuspended || this.hadCadence);
+      const bridgeWithdrawn = this.hadCadence && !hasCadence;
       this.hadCadence = hasCadence;
       const continuous = this.continuousSpeed.update(sample, now, {
         suspend: cadenceSuspended,
