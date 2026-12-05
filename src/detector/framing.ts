@@ -1,10 +1,12 @@
 import type { PoseSnapshot } from './types.ts';
-import { landmarkConfidence } from './math.ts';
+import { isFinitePoint, landmarkConfidence } from './math.ts';
 
 /** The warning waits this long: a head that dips out during a hop or a stride is not worth a word. */
 const HEAD_OUT_AFTER_MS = 1500;
 /** Once shown, the head has to come clearly back inside. */
 const HEAD_BACK_MARGIN = 0.02;
+/** Minimum nose confidence to trust a head-in/out reading while still allowing top-edge crops. */
+const HEAD_MIN_CONFIDENCE = 0.3;
 
 /**
  * BlazePose finds a person through the face and assumes the head is visible
@@ -17,8 +19,8 @@ export class HeadWarning {
   /** Whether to ask the player to get their head back into the picture. */
   update(snapshot: PoseSnapshot): boolean {
     const nose = snapshot.landmarks[0];
-    // No body at all says nothing new: keep whatever was being shown.
-    if (!nose) return this.shown;
+    // No readable nose says nothing new: keep whatever was being shown.
+    if (!isFinitePoint(nose) || landmarkConfidence(nose) < HEAD_MIN_CONFIDENCE) return this.shown;
     if (nose.y >= (this.shown ? HEAD_BACK_MARGIN : 0)) {
       this.outSince = undefined;
       this.shown = false;
@@ -38,7 +40,13 @@ export class HeadWarning {
 /** Hips above shoulders cannot be a standing player: the tracker is hallucinating. */
 export function upsideDown(snapshot: PoseSnapshot): boolean {
   const [leftShoulder, rightShoulder, leftHip, rightHip] = [11, 12, 23, 24].map((index) => snapshot.landmarks[index]);
-  if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return false;
+  if (
+    !isFinitePoint(leftShoulder) ||
+    !isFinitePoint(rightShoulder) ||
+    !isFinitePoint(leftHip) ||
+    !isFinitePoint(rightHip)
+  )
+    return false;
   if (landmarkConfidence(leftShoulder, rightShoulder, leftHip, rightHip) < 0.5) return false;
   return leftHip.y + rightHip.y < leftShoulder.y + rightShoulder.y;
 }
@@ -59,7 +67,8 @@ export type FramingAdvice = 'no-body' | 'too-close' | 'headroom' | 'too-far' | '
 /** What the player should change before a race, or undefined when the picture is good. */
 export function framingAdvice(snapshot: PoseSnapshot): FramingAdvice | undefined {
   const [nose, left, right] = [0, 11, 12].map((index) => snapshot.landmarks[index]);
-  if (!nose || !left || !right || Math.min(left.visibility ?? 0, right.visibility ?? 0) < 0.5) return 'no-body';
+  if (!isFinitePoint(nose) || !isFinitePoint(left) || !isFinitePoint(right) || landmarkConfidence(nose, left, right) < 0.5)
+    return 'no-body';
   const span = Math.abs(left.x - right.x);
   if (span > MAX_SHOULDER_SPAN) return 'too-close';
   if (nose.y < MIN_HEADROOM) return 'headroom';

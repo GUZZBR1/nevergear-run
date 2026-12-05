@@ -51,15 +51,24 @@ export class WalkDetector {
 
   /** `x` is the shoulder midpoint, `head` may be NaN; all in the shoulder width's units. */
   update(t: number, x: number, head: number, width: number, shoulders = head): Walk {
+    if (!Number.isFinite(t) || !Number.isFinite(x) || !Number.isFinite(width) || width <= 0) {
+      return { walking: false, step: false, spm: 0 };
+    }
     this.vertical = [...this.vertical.filter((sample) => t - sample.t <= VERTICAL_WINDOW_MS), { t, head, shoulders }];
     // One landmark per window: mixing head and shoulder heights would read as bouncing.
     const heads = this.vertical.map((sample) => sample.head).filter(Number.isFinite);
     const heights =
-      heads.length >= this.vertical.length * MIN_HEAD_COVERAGE ? heads : this.vertical.map((sample) => sample.shoulders);
-    const mean = heights.reduce((sum, y) => sum + y, 0) / heights.length;
-    const spread = Math.sqrt(heights.reduce((sum, y) => sum + (y - mean) ** 2, 0) / heights.length) / width;
+      heads.length >= this.vertical.length * MIN_HEAD_COVERAGE
+        ? heads
+        : this.vertical.map((sample) => sample.shoulders).filter(Number.isFinite);
+    let spread = 0;
+    if (heights.length) {
+      const mean = heights.reduce((sum, y) => sum + y, 0) / heights.length;
+      spread = Math.sqrt(heights.reduce((sum, y) => sum + (y - mean) ** 2, 0) / heights.length) / width;
+    }
 
-    const alpha = this.smooth ? 1 - Math.exp(-(t - this.smooth.t) / SMOOTHING_MS) : 1;
+    const dt = this.smooth ? Math.max(0, t - this.smooth.t) : 0;
+    const alpha = this.smooth ? 1 - Math.exp(-dt / SMOOTHING_MS) : 1;
     x = (this.smooth?.x ?? x) + (x - (this.smooth?.x ?? x)) * alpha;
     const here = { t, x };
     this.smooth = here;

@@ -233,11 +233,18 @@ export class CadenceTracker {
   private lastStepWitnessed = false;
 
   /** `suspend` (a jump in flight) holds the current verdict and ignores the airborne samples. */
-  update(sample: TorsoVerticalSample | undefined, nowMs: number, suspend = false, landed = false): CadenceResult {
+  update(
+    sample: TorsoVerticalSample | undefined,
+    nowMs: number,
+    suspend = false,
+    grounded = !suspend,
+    jumped = false,
+  ): CadenceResult {
     let step: 'left' | 'right' | undefined;
     // A crouch before takeoff can look like running for a moment; only an established run carries
-    // through the jump. Decided once, when the jump is first seen.
-    if (suspend && !this.suspended) {
+    // through the jump. Re-evaluated on every new jump edge, including rapid follow-up hops that
+    // fire before the previous AIRBORNE_MS suppression window ends.
+    if (jumped || (suspend && !this.suspended)) {
       // `movingSince` covers every source of a run: shoulder bounce, knees or gliding.
       // A run that only the previous jump carried here cannot be carried again: otherwise hopping
       // without a single stride would keep it alive forever.
@@ -258,10 +265,13 @@ export class CadenceTracker {
     let glidingRun = false;
     let kneeRunning = false;
     let kneeSpm = 0;
+    let freshPace = false;
     if (suspend) {
       if (this.bridgeJump) this.bridgeUntil = nowMs + JUMP_BRIDGE_MS;
       this.walk.reset();
       this.walking = false;
+      this.lateralWindow = [];
+      this.lateralActive = false;
       this.verticalWindow = [];
       this.periodicSince = undefined;
       this.periodicAt = Number.NEGATIVE_INFINITY;
@@ -271,9 +281,9 @@ export class CadenceTracker {
       this.bounce.forgetJump(nowMs, this.ranBeforeJump);
     }
     // Another hop can come before the knee window can judge a rhythm again. While a jump is being
-    // bridged, each knee clearly leading in turn is already proof of strides. Feet back on the
-    // ground count even before the flight's lockout ends; samples in the air never do.
-    if (sample && (!suspend || landed) && nowMs < this.bridgeUntil) {
+    // bridged, each knee clearly leading in turn is already proof of strides. Only grounded samples
+    // count — neither late-descent frames after AIRBORNE_MS nor ascent frames before takeoff.
+    if (sample && grounded && nowMs < this.bridgeUntil) {
       const lead = sample.shoulders.kneeDelta / sample.shoulders.width;
       if (lead >= KNEE_MIN_SPREAD_SW) this.kneeUp += 1;
       else if (lead <= -KNEE_MIN_SPREAD_SW) this.kneeDown += 1;
@@ -303,6 +313,8 @@ export class CadenceTracker {
         const rms = Math.sqrt(squared / this.lateralWindow.length) / width;
         if (rms >= LATERAL_ACTIVE_SW) this.lateralActive = true;
         else if (rms < 0.036) this.lateralActive = false;
+      } else {
+        this.lateralActive = false;
       }
       const { left, right, width, head, x, hips, kneeDelta } = sample.shoulders;
       const bounce = this.bounce.update(t, left, right, width, head, hips);
@@ -323,6 +335,7 @@ export class CadenceTracker {
         else if (this.lastStepWitnessed) {
           this.intervals.push(interval);
           if (this.intervals.length > STEPS_AVERAGED) this.intervals.shift();
+          freshPace = true;
         }
         this.lastStepAt = bounce.riseAt;
         this.lastStepWitnessed = bounce.witnessed;
@@ -416,8 +429,9 @@ export class CadenceTracker {
     } else if (!suspend) {
       this.moving = this.bounce.isMoving(nowMs);
       this.walking = false;
+      this.lateralActive = false;
     }
-    if (bounceCandidate || kneeRunning || glidingRun) this.stridesSinceJump = true;
+    if ((bounceCandidate && grounded) || kneeRunning || glidingRun) this.stridesSinceJump = true;
     if (kneeRunning || glidingRun) this.bridgeUntil = Number.NEGATIVE_INFINITY;
     else if (nowMs < this.bridgeUntil) this.moving = true;
     const activeRun = this.moving || kneeRunning || glidingRun;
@@ -517,7 +531,9 @@ export class CadenceTracker {
         : 'periodic';
     if (measurementSource !== 'assumed') {
       this.lastRunSpm = cadenceSpm;
-      this.paceBeforeJump = 0;
+      // Only discard the saved pre-jump pace once a fresh post-jump measurement arrives; stale
+      // pre-jump intervals can still populate `this.intervals` during the flight and landing gap.
+      if (!suspend && (freshPace || periodicSpm > 0 || kneeRunning)) this.paceBeforeJump = 0;
     }
     const measurementConfidence01 =
       measurementSource === 'stride'

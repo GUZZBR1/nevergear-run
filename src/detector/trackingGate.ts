@@ -11,7 +11,7 @@ const CONFIDENCE_FLOOR = 0.5;
  * Dual-threshold hysteresis floor to STAY in 'tracked' once confirmed: fast motion blur dips
  * MediaPipe's landmark visibility score by ~15-25% even while the ROI tracker is still locked on.
  */
-const STAY_TRACKED_FLOOR = 0.35;
+export const STAY_TRACKED_FLOOR = 0.35;
 /**
  * Consecutive good frames to confirm tracking. Reacquisition stays fast because gesture
  * reaction needs it; only presence abandonment is slow (DeepSORT confirms in 3 frames too).
@@ -36,14 +36,16 @@ type LandmarkSpace = 'image' | 'world';
  * light, which is the honest answer for a body the camera half-sees.
  */
 export class TrackingGate {
+  private readonly requiredIndices: readonly number[];
+  private readonly space: LandmarkSpace;
   private goodFrames = 0;
   private lastGoodAt?: number;
   private state: TrackingState = 'lost';
 
-  constructor(
-    private readonly requiredIndices: readonly number[] = CORE_BODY_LANDMARKS,
-    private readonly space: LandmarkSpace = 'image',
-  ) {}
+  constructor(requiredIndices: readonly number[] = CORE_BODY_LANDMARKS, space: LandmarkSpace = 'image') {
+    this.requiredIndices = requiredIndices;
+    this.space = space;
+  }
 
   evaluate(
     snapshot: PoseSnapshot,

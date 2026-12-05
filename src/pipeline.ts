@@ -2,7 +2,7 @@ import { upsideDown } from './detector/framing.ts';
 import { JumpDetector } from './detector/jumpDetector.ts';
 import { LocomotionAnalyzer, type LocomotionReading } from './detector/locomotion.ts';
 import { TorsoVerticalChannel } from './detector/torsoVertical.ts';
-import { LOST_AFTER_MS, TrackingGate } from './detector/trackingGate.ts';
+import { LOST_AFTER_MS, STAY_TRACKED_FLOOR, TrackingGate } from './detector/trackingGate.ts';
 import type { PoseSnapshot, TrackingState } from './detector/types.ts';
 
 /** Only the shoulders are required: hips sit at the bottom edge of a laptop webcam frame. */
@@ -43,15 +43,12 @@ export class RunPipeline {
     else if (tracking.state === 'lost') this.confirmed = false;
     const current = { ...snapshot, trackingState: tracking.state, bodyConfidence: tracking.confidence };
 
-    const [ls, rs, lh, rh] = [11, 12, 23, 24].map((index) => snapshot.landmarks[index]);
-    const shouldersConfident = [ls, rs].every((p) => p && (p.visibility ?? 0) >= 0.7 && (p.presence ?? 0) >= 0.7);
-    const hips = [lh?.visibility ?? 0, rh?.visibility ?? 0];
-    const oneHipVisible = Boolean(lh && rh) && Math.max(...hips) >= 0.5 && Math.min(...hips) < 0.5;
     const eligible =
       tracking.state === 'tracked' ||
-      (shouldersConfident && oneHipVisible) ||
       (this.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
-    const sample = eligible ? this.channel.update(current) : undefined;
+    const sample = eligible
+      ? this.channel.update(current, tracking.state === 'tracked' ? STAY_TRACKED_FLOOR : undefined)
+      : undefined;
     const now = snapshot.timestampMs;
     const events: RunEvent[] = [];
 
@@ -63,7 +60,8 @@ export class RunPipeline {
         current,
         now,
         this.jump.suppressesCadence(now),
-        this.jump.hasLanded,
+        this.jump.isGrounded,
+        jumped,
       );
       this.coast =
         cadence.speed01 > 0
@@ -80,10 +78,22 @@ export class RunPipeline {
 
     this.missingSince ??= now;
     const lost = tracking.state === 'lost' || now - this.missingSince >= LOST_AFTER_MS;
-    const state: TrackingState = lost ? 'lost' : 'degraded';
+    if (lost) {
+      this.forget();
+      // Reset the gate too when missing torso samples timed out while the gate stayed locked
+      // (e.g. collapsed shoulder width), so recovery still requires consecutive good frames.
+      if (tracking.state !== 'lost') this.gate.reset();
+      this.missingSince = undefined;
+      const empty = { ...current, landmarks: [], worldLandmarks: [], trackingState: 'lost' as const, bodyConfidence: 0 };
+      const locomotion = this.analyzer.update(undefined, empty, now, false).reading;
+      return {
+        controls: { sprintSpeed01: 0, cadenceSpm: 0, trackingState: 'lost' },
+        locomotion,
+        events,
+      };
+    }
     const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
-    const controls = { ...this.coasted(now), trackingState: state };
-    if (lost) this.forget();
+    const controls = { ...this.coasted(now), trackingState: 'degraded' as const };
     return { controls, locomotion, events };
   }
 

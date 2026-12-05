@@ -54,12 +54,12 @@ export class TorsoVerticalChannel {
   private widthScale?: number;
   private brokenSince?: number;
 
-  update(snapshot: PoseSnapshot): TorsoVerticalSample | undefined {
+  update(snapshot: PoseSnapshot, minShoulderConfidence = CORE_MIN_CONFIDENCE): TorsoVerticalSample | undefined {
     const l = snapshot.landmarks;
     const leftShoulder = l[11];
     const rightShoulder = l[12];
     if (!leftShoulder || !rightShoulder) return undefined;
-    if (landmarkConfidence(leftShoulder, rightShoulder) < CORE_MIN_CONFIDENCE) return undefined;
+    if (landmarkConfidence(leftShoulder, rightShoulder) < minShoulderConfidence) return undefined;
     const aspect =
       snapshot.frameHeight > 0 && snapshot.frameWidth > 0 ? snapshot.frameHeight / snapshot.frameWidth : 720 / 1280;
     const width = Math.hypot(leftShoulder.x - rightShoulder.x, (leftShoulder.y - rightShoulder.y) * aspect);
