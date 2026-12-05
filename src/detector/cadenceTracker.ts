@@ -1,4 +1,5 @@
 import { BounceDetector } from './bounce.ts';
+import { JUMP_LANDED_RISE_SW, type JumpGround } from './jumpDetector.ts';
 import { median } from './math.ts';
 import { analyzePeriodicity, type TimedValue } from './periodicity.ts';
 import type { TorsoVerticalSample } from './torsoVertical.ts';
@@ -144,13 +145,26 @@ const JUMP_BRIDGE_MS = 1600;
  * leave under 300 ms between the end of one flight and the next takeoff.
  */
 const BRIDGE_KNEE_FRAMES = 3;
-/**
- * Excludes the jump's ascent window before JumpDetector recognizes the hop
- * (matching JumpDetector's BASELINE_TO_MS), so airborne knee switches cannot masquerade as ground strides.
- */
-const JUMP_ASCENT_EXCLUSION_MS = 250;
 /** Short holes inside one stride do not reset the continuity clock used for measurement admission. */
 const SOMATIC_CONTINUITY_GAP_MS = 300;
+
+type BridgeKneeObservation = {
+  sign: 1 | -1;
+  left: number;
+  right: number;
+  width: number;
+};
+
+/**
+ * A knee lead bridges a jump only when the shoulders were still at the jump's ground level.
+ * Time alone cannot tell ground contact from the not-yet-recognized ascent; the jump detector's
+ * measured baseline can.
+ */
+function groundedInJump(obs: BridgeKneeObservation, ground: JumpGround | undefined): boolean {
+  if (!ground) return false;
+  const rise = (ground.left - obs.left + ground.right - obs.right) / (2 * obs.width);
+  return rise < JUMP_LANDED_RISE_SW;
+}
 
 function trimWindow(entries: TimedValue[], nowMs: number, maxAgeMs: number): void {
   let retained = 0;
@@ -229,7 +243,7 @@ export class CadenceTracker {
   /** Whether strides were measured since the last jump. */
   private stridesSinceJump = false;
   /** Buffered knee-lead observations during the post-jump bridge window, filtered on the next takeoff. */
-  private bridgeKneeObs: { t: number; sign: 1 | -1 }[] = [];
+  private bridgeKneeObs: BridgeKneeObservation[] = [];
   private bridgeUntil = Number.NEGATIVE_INFINITY;
   /** Stands in for the pace after a jump, until the strides can be measured again. */
   private paceBeforeJump = 0;
@@ -237,7 +251,13 @@ export class CadenceTracker {
   private lastStepWitnessed = false;
 
   /** `suspend` (a jump in flight) holds the current verdict and ignores the airborne samples. */
-  update(sample: TorsoVerticalSample | undefined, nowMs: number, suspend = false, landed = false): CadenceResult {
+  update(
+    sample: TorsoVerticalSample | undefined,
+    nowMs: number,
+    suspend = false,
+    landed = false,
+    jumpGround?: JumpGround,
+  ): CadenceResult {
     let step: 'left' | 'right' | undefined;
     // A crouch before takeoff can look like running for a moment; only an established run carries
     // through the jump. Decided once, when the jump is first seen.
@@ -247,9 +267,8 @@ export class CadenceTracker {
       // without a single stride would keep it alive forever.
       let up = 0;
       let down = 0;
-      const cutoff = nowMs - JUMP_ASCENT_EXCLUSION_MS;
       for (const obs of this.bridgeKneeObs) {
-        if (obs.t <= cutoff) {
+        if (groundedInJump(obs, jumpGround)) {
           if (obs.sign === 1) up += 1;
           else down += 1;
         }
@@ -288,9 +307,10 @@ export class CadenceTracker {
     // bridged, each knee clearly leading in turn is already proof of strides. Feet back on the
     // ground count even before the flight's lockout ends; samples in the air never do.
     if (sample && (!suspend || landed) && nowMs < this.bridgeUntil) {
-      const lead = sample.shoulders.kneeDelta / sample.shoulders.width;
-      if (lead >= KNEE_MIN_SPREAD_SW) this.bridgeKneeObs.push({ t: nowMs, sign: 1 });
-      else if (lead <= -KNEE_MIN_SPREAD_SW) this.bridgeKneeObs.push({ t: nowMs, sign: -1 });
+      const { kneeDelta, width, left, right } = sample.shoulders;
+      const lead = kneeDelta / width;
+      if (lead >= KNEE_MIN_SPREAD_SW) this.bridgeKneeObs.push({ sign: 1, left, right, width });
+      else if (lead <= -KNEE_MIN_SPREAD_SW) this.bridgeKneeObs.push({ sign: -1, left, right, width });
     } else if (nowMs >= this.bridgeUntil && this.bridgeKneeObs.length > 0) {
       this.bridgeKneeObs = [];
     }

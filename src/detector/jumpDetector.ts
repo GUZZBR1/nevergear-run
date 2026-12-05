@@ -21,13 +21,20 @@ const FOLLOW_UP_MS = 1500;
 const FOLLOW_UP_REFRACTORY_MS = 400;
 const FOLLOW_UP_HEIGHT_RATIO = 0.8;
 const GROUND_PERCENTILE = 0.9;
-const LANDED_RISE_SW = 0.2;
+/** Shoulder rise below which the jump detector treats the body as back at ground level. */
+export const JUMP_LANDED_RISE_SW = 0.2;
 const PEAK_WINDOW_MS = 450;
 /**
  * The head must rise too: lifting the arms hoists the shoulders under a head that stays put.
  * A cropped head cannot corroborate the rise, so the gate fails closed while it is absent.
  */
 const HEAD_RISE_RATIO = 0.3;
+
+/** Baseline ground heights measured for the current jump, in the torso channel's image-y units. */
+export interface JumpGround {
+  left: number;
+  right: number;
+}
 
 export class JumpDetector {
   private samples: TorsoVerticalSample[] = [];
@@ -36,6 +43,7 @@ export class JumpDetector {
   private landed = true;
   /** How high the last jump went above the ground. */
   private height = 0;
+  private measuredGround?: JumpGround;
 
   /** Judged by the clock, so a frame without a torso does not end the flight. */
   suppressesCadence(nowMs: number): boolean {
@@ -45,6 +53,11 @@ export class JumpDetector {
   /** Whether the shoulders have come back down since the last jump. */
   get hasLanded(): boolean {
     return this.landed;
+  }
+
+  /** Ground baseline measured when the current jump was recognized. */
+  get jumpGround(): JumpGround | undefined {
+    return this.measuredGround;
   }
 
   update(sample: TorsoVerticalSample): boolean {
@@ -72,7 +85,7 @@ export class JumpDetector {
 
     const since = this.now - this.lastJumpAt;
     if (since < PEAK_WINDOW_MS) this.height = Math.max(this.height, aboveGround);
-    if (aboveGround < LANDED_RISE_SW) this.landed = true;
+    if (aboveGround < JUMP_LANDED_RISE_SW) this.landed = true;
     const again =
       since >= FOLLOW_UP_REFRACTORY_MS &&
       since <= FOLLOW_UP_MS &&
@@ -84,6 +97,7 @@ export class JumpDetector {
     this.lastJumpAt = this.now;
     this.landed = false;
     this.height = aboveGround;
+    this.measuredGround = { left: ground(lefts), right: ground(rights) };
     return true;
   }
 
@@ -92,5 +106,6 @@ export class JumpDetector {
     this.lastJumpAt = this.now = Number.NEGATIVE_INFINITY;
     this.landed = true;
     this.height = 0;
+    this.measuredGround = undefined;
   }
 }

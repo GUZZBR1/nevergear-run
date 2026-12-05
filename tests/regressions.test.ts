@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CadenceTracker } from '../src/detector/cadenceTracker.ts';
 import { WalkDetector } from '../src/detector/walk.ts';
 import { RunPipeline } from '../src/pipeline.ts';
 import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
@@ -121,6 +122,55 @@ describe('jumps in a knee run under imperfect conditions', () => {
     }, 18_000);
     expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
     expect(results.filter((r) => r.time > 9000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
+  });
+
+  it('keeps running through repeated hops when the ground stride phase ends near takeoff', () => {
+    const results = drive((t) => {
+      const since = (t - 5000) % 1100;
+      const inAir = t >= 5000 && since < 500;
+      const rise = inAir ? 0.12 * Math.sin((Math.PI * since) / 500) : 0;
+      const lift = inAir ? 0 : 0.12 * Math.sin((2 * Math.PI * (t + 540)) / 800);
+      const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - rise })) };
+    }, 14_000);
+    expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
+    expect(results.filter((r) => r.time > 4000 && r.controls.sprintSpeed01 === 0).map((r) => r.time)).toEqual([]);
+  });
+
+  it('ignores knee switches measured above ground when the next jump is recognized late', () => {
+    // Flat head and hips isolate the knee bridge: the shoulder rise cannot corroborate bounce here.
+    const sample = (t: number, kneeDelta: number, rise = 0) => ({
+      timestampMs: t,
+      shoulders: {
+        left: 0.5 - rise,
+        right: 0.5 - rise,
+        width: 1,
+        head: 0.1,
+        x: 0.5,
+        leftWrist: Number.NaN,
+        rightWrist: Number.NaN,
+        leftElbow: Number.NaN,
+        rightElbow: Number.NaN,
+        hips: 0.8,
+        kneeDelta,
+      },
+    });
+    const cadence = new CadenceTracker();
+    let speed = 0;
+    for (let t = 0; t <= 4983; t += 33)
+      speed = cadence.update(sample(t, 0.2 * Math.sin((2 * Math.PI * t) / 800)), t).speed01;
+    expect(speed).toBeGreaterThan(0);
+
+    const ground = { left: 0.5, right: 0.5 };
+    expect(cadence.update(sample(5000, 0), 5000, true, false, ground).speed01).toBeGreaterThan(0);
+    for (let t = 5033; t < 5600; t += 33) cadence.update(undefined, t, true, false, ground);
+    for (let t = 5600; t < 6100; t += 25) cadence.update(sample(t, 0), t, false, true, ground);
+    for (let t = 6100; t < 6450; t += 25) {
+      const since = t - 6100;
+      cadence.update(sample(t, since < 100 ? 0.2 : -0.2, since < 50 ? 0.1 : 0.3), t, false, false, ground);
+    }
+
+    expect(cadence.update(sample(6450, 0, 0.5), 6450, true, false, ground).speed01).toBe(0);
   });
 });
 

@@ -64,6 +64,7 @@ export class RunPipeline {
         now,
         this.jump.suppressesCadence(now),
         this.jump.hasLanded,
+        this.jump.jumpGround,
       );
       this.coast =
         cadence.speed01 > 0

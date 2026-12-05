@@ -1,6 +1,7 @@
 import type { Point3, PoseSnapshot } from './types.ts';
 import { ArmCadenceTracker, type ArmCadenceMeasurement } from './armCadence.ts';
 import { CadenceTracker, speedFromCadence, type CadenceResult } from './cadenceTracker.ts';
+import type { JumpGround } from './jumpDetector.ts';
 import type { TorsoVerticalSample } from './torsoVertical.ts';
 import { isFinitePoint, landmarkConfidence, visibleImagePoint } from './math.ts';
 
@@ -133,9 +134,10 @@ export class LocomotionAnalyzer {
     nowMs: number,
     suspend = false,
     landed = false,
+    jumpGround?: JumpGround,
   ): { cadence: CadenceResult; measurement: CadenceResult; reading: LocomotionReading } {
     if (sample) this.lastMeasuredAtMs = sample.timestampMs;
-    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend, landed);
+    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend, landed, jumpGround);
     const armCadence = this.armCadenceTracker.update(snapshot, nowMs);
     const cadence = this.fuseCadence(torsoCadence, armCadence, nowMs, sample !== undefined);
     const measurementAgeMs =
