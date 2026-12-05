@@ -31,6 +31,10 @@ interface PeriodicityOptions {
   minHalf?: number;
   /** Whether to require second-harmonic and half-window stationarity checks. */
   checkStationarity?: boolean;
+  /** Minimum fraction of grid points with nearby observed evidence. */
+  minObservedCoverage?: number;
+  /** Minimum fraction of possible sample pairs required at an autocorrelation lag. */
+  minPairCoverage?: number;
 }
 
 interface PeriodicityResult {
@@ -49,8 +53,8 @@ const DEFAULT_MIN_TROUGH = -0.25;
 const DEFAULT_MIN_R1 = 0.65;
 const DEFAULT_MIN_R2 = 0.58;
 const DEFAULT_MIN_HALF = 0.55;
-const MIN_OBSERVED_COVERAGE = 0.6;
-const MIN_PAIR_COVERAGE = 0.35;
+const DEFAULT_MIN_OBSERVED_COVERAGE = 0.6;
+const DEFAULT_MIN_PAIR_COVERAGE = 0.35;
 const MIN_ENERGY_SHARE = 0.08;
 const MIN_SAMPLES = 8;
 const EMPTY: PeriodicityResult = { periodic: false, periodMs: 0, regularity: 0 };
@@ -108,6 +112,8 @@ export function analyzePeriodicity(
   const minR2 = options.minR2 ?? DEFAULT_MIN_R2;
   const minHalf = options.minHalf ?? DEFAULT_MIN_HALF;
   const checkStationarity = options.checkStationarity ?? true;
+  const minObservedCoverage = options.minObservedCoverage ?? DEFAULT_MIN_OBSERVED_COVERAGE;
+  const minPairCoverage = options.minPairCoverage ?? DEFAULT_MIN_PAIR_COVERAGE;
 
   const endT = samples[samples.length - 1]!.t;
   const startCutoff = endT - windowMs;
@@ -147,7 +153,7 @@ export function analyzePeriodicity(
       validCount += 1;
     }
   }
-  if (validCount < Math.ceil(n * MIN_OBSERVED_COVERAGE)) return EMPTY;
+  if (validCount < Math.ceil(n * minObservedCoverage)) return EMPTY;
 
   // Linear detrending over observed points only removes slow leaning or camera drift.
   let sumI = 0;
@@ -199,7 +205,7 @@ export function analyzePeriodicity(
     }
     // Reject sparse or vanishing-energy lags so masked holes or transient pulses cannot fake periodicity.
     acf[k] =
-      pairs >= Math.max(6, Math.floor(m * MIN_PAIR_COVERAGE)) &&
+      pairs >= Math.max(6, Math.floor(m * minPairCoverage)) &&
       e1 >= MIN_ENERGY_SHARE * totalEnergy &&
       e2 >= MIN_ENERGY_SHARE * totalEnergy
         ? dot / Math.sqrt(e1 * e2)
@@ -249,14 +255,14 @@ export function analyzePeriodicity(
 
   const k2 = Math.round(2 * (peakK + offset));
   const r2 =
-    k2 < n - 8 ? normalizedDot(x, valid, k2, 0, n - k2, Math.max(5, Math.floor((n - k2) * MIN_PAIR_COVERAGE))) : r1;
+    k2 < n - 8 ? normalizedDot(x, valid, k2, 0, n - k2, Math.max(5, Math.floor((n - k2) * minPairCoverage))) : r1;
   const overlap = n - peakK;
   const half = Math.floor(overlap / 2);
   const halfReg =
     half >= 6
       ? Math.min(
-          normalizedDot(x, valid, peakK, 0, half, Math.max(4, Math.floor(half * MIN_PAIR_COVERAGE))),
-          normalizedDot(x, valid, peakK, half, overlap, Math.max(4, Math.floor((overlap - half) * MIN_PAIR_COVERAGE))),
+          normalizedDot(x, valid, peakK, 0, half, Math.max(4, Math.floor(half * minPairCoverage))),
+          normalizedDot(x, valid, peakK, half, overlap, Math.max(4, Math.floor((overlap - half) * minPairCoverage))),
         )
       : r1;
   const regularity = Math.min(r1, r2, halfReg);

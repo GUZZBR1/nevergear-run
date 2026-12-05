@@ -625,26 +625,43 @@ Verificação do binário: strings de `LandmarksSmoothingCalculator`/`OneEuroFil
 Após a conclusão desta pesquisa, um MVP foi implementado em `src/detector/continuousSpeed.ts` e
 integrado como canal paralelo em `RunPipeline` (`result.continuous`). O escopo deste branch é o
 núcleo do estimador e sua exposição no pipeline; a integração visual com a cena 3D pertence ao
-trabalho separado do jogo, que ainda não existe em `main`. A implementação segue a recomendação
-central da pesquisa — cadência por autocorrelação do bounce, amplitude como modulador e dinâmica
-assimétrica — com quatro decisões práticas adicionais:
+trabalho separado do jogo, que ainda não existe em `main`.
 
-1. **Separação entre energia de controle e velocidade derivada**: derivar a posição frame a frame
-   amplificava jitter de webcam e mantinha velocidade falsa por mais de 1 s após a parada em
-   simulação. O gate de energia passou a usar RMS de amplitude vertical bruta em janela de 0,3 s
-   (`DISPLACEMENT_GATE_*`), enquanto `verticalVelocityRms` continua exposto como diagnóstico.
-2. **Intensidade coerente**: `coherentVerticalVelocityRms` estima somente a componente próxima da
-   cadência medida, e `accelerationRms = 2πf·coherentVerticalVelocityRms`. Isso evita que jitter
-   broadband infle intensidade, ao custo de uma escala absoluta que ainda exige calibração.
-3. **Regra explícita passo × passada**: o bounce vertical comanda a cadência; o canal de braços
+A primeira versão usava um par de biquads causais por amostra. A revisão do PR mostrou que esse
+arranjo era frágil justamente nos casos de webcam CPU que o projeto precisa suportar: a 10 fps o
+passa-baixa de 7 Hz ficava acima de Nyquist, e o reset/descarte após buracos de frame apagava uma
+corrida estável. A implementação foi então simplificada em torno de timestamps explícitos:
+
+1. **Sem filtro IIR dependente de taxa instantânea**: o sinal de deslocamento vertical entra
+   diretamente na autocorrelação irregular de `analyzePeriodicity`. Buracos curtos são mascarados,
+   não interpolados; buracos longos continuam quebrando a evidência, exceto durante a ponte
+   explicitamente controlada de um pulo reconhecido.
+2. **Baseline antes da escala**: o ponto médio dos ombros tem uma baseline lenta subtraída ainda
+   em unidades de imagem, e só o deslocamento relativo é dividido pela largura dos ombros. Assim,
+   girar em pé e estreitar a projeção dos ombros não vira bounce vertical.
+3. **Amplitude por ajuste harmônico**: seno, cosseno e intercepto são ajustados por mínimos
+   quadrados nos timestamps reais, numa janela de aproximadamente um ciclo da cadência. O ajuste é
+   rejeitado quando a matriz fica mal condicionada (por exemplo, cadência perto de Nyquist numa
+   câmera de 10 fps), evitando amplificação espúria de amplitude.
+4. **Freio por evidência coerente recente**: o gate de deslocamento usa a amplitude da componente
+   na cadência medida, não RMS broadband nem a derivada frame a frame. `verticalVelocityRms`
+   continua exposto apenas como diagnóstico. Isso preserva parada rápida sob jitter de webcam.
+5. **Periodicidade precisa ser válida e estacionária**: períodos fora de 175–1200 ms não produzem
+   cadência nem velocidade, e as checagens de segundo harmônico/estacionariedade impedem que uma
+   sequência curta de jitter vire uma cadência nova após a parada.
+6. **Pulos não são passos**: `RunPipeline` passa o estado de supressão do `JumpDetector` ao
+   estimador. Como a detecção é causal, os poucos frames de subida já ingeridos são descartados
+   retroativamente. Uma corrida previamente estabelecida é preservada por uma ponte limitada e uma
+   memória curta de frequência; uma série contínua de pulos não renova essa ponte nem inicia
+   propulsão a partir do repouso.
+7. **Regra explícita passo × passada**: o bounce vertical comanda a cadência; o canal de braços
    só modula amplitude/comprimento efetivo. Assim a frequência de passada dos braços não compete
    com a frequência de passo do tronco.
-4. **Sprint acima de 270 spm**: teste sintético mostrou compressão de velocidade em 300 spm com
-   a banda original. O MVP usa período mínimo de 175 ms e passa-baixa de 7 Hz para preservar a
-   fundamental até o limite prático do projeto. Esse valor ainda é heurístico e deve ser revisto
-   com gravações reais, principalmente por causa do jitter extra admitido pela banda mais larga.
 
-Validação local deste branch: 116/116 testes passando, `npm run build` passando e custo medido de
-aproximadamente 0,014 ms/frame em benchmark sintético. Esses testes não substituem a validação com
-webcam real descrita na seção 5; em particular, os ganhos de comprimento efetivo de passada, os
-limiares de amplitude e a necessidade do optical flow continuam empíricos.
+Validação local deste branch: suíte completa passando, `npm run build` passando e custo medido de
+aproximadamente 0,007 ms/frame em benchmark sintético. Os testes cobrem 10 fps, intervalos
+irregulares de 10–18 fps, buracos recorrentes de 160 ms, jitter em pixels em várias larguras de
+ombro, giros em pé, cadência fora da banda, intensidade em fases distintas e séries de pulos.
+Esses testes não substituem a validação com webcam real descrita na seção 5; em particular, os
+ganhos de comprimento efetivo de passada, os limiares de amplitude e a necessidade do optical
+flow continuam empíricos.
