@@ -29,8 +29,33 @@ const MODEL =
 const pipeline = new RunPipeline();
 const head = new HeadWarning();
 let recording: Recorder | undefined;
-
 let parts = 0;
+
+// Lightweight rolling diagnostics to distinguish inference cost from detector/UI work.
+const timings: { inference: number[]; pipeline: number[]; draw: number[] } = {
+  inference: [],
+  pipeline: [],
+  draw: [],
+};
+let lastTimingReportAt = performance.now();
+
+function reportTimings(now: number): void {
+  if (now - lastTimingReportAt < 5_000) return;
+  const percentile = (values: number[], fraction: number) => {
+    if (!values.length) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))]!;
+  };
+  const summary = Object.fromEntries(
+    Object.entries(timings).map(([name, values]) => [
+      name,
+      { p50Ms: Number(percentile(values, 0.5).toFixed(1)), p95Ms: Number(percentile(values, 0.95).toFixed(1)) },
+    ]),
+  );
+  console.info('[nevergear perf] last 5s', summary);
+  for (const values of Object.values(timings)) values.length = 0;
+  lastTimingReportAt = now;
+}
 
 /**
  * Lists a finished file as a link. The browser can silently refuse a download the page starts by
@@ -52,10 +77,14 @@ addEventListener('beforeunload', (event) => {
   if (recording || parts > 0) event.preventDefault();
 });
 
-function draw(snapshot: PoseSnapshot): void {
+function draw(snapshot: PoseSnapshot): number {
+  const startedAt = performance.now();
   const context = overlay.getContext('2d')!;
-  overlay.width = snapshot.frameWidth;
-  overlay.height = snapshot.frameHeight;
+  if (overlay.width !== snapshot.frameWidth || overlay.height !== snapshot.frameHeight) {
+    overlay.width = snapshot.frameWidth;
+    overlay.height = snapshot.frameHeight;
+  }
+  context.clearRect(0, 0, overlay.width, overlay.height);
   context.fillStyle = context.strokeStyle = '#5f5';
   context.lineWidth = 4;
   const points = [0, 11, 12].map((index) => snapshot.landmarks[index]);
@@ -66,28 +95,37 @@ function draw(snapshot: PoseSnapshot): void {
     context.fill();
   }
   const [, left, right] = points;
-  if (!left || !right) return;
+  if (!left || !right) return performance.now() - startedAt;
   context.beginPath();
   context.moveTo(left.x * overlay.width, left.y * overlay.height);
   context.lineTo(right.x * overlay.width, right.y * overlay.height);
   context.stroke();
+  return performance.now() - startedAt;
 }
 
-function show(snapshot: PoseSnapshot): void {
+function setText(id: string, text: string): void {
+  const node = element(id);
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function show(snapshot: PoseSnapshot): { pipelineMs: number; drawMs: number } {
+  const pipelineStartedAt = performance.now();
   const { locomotion, controls } = pipeline.update(snapshot);
+  const pipelineMs = performance.now() - pipelineStartedAt;
   const lost = controls.trackingState === 'lost';
   const state = element('state');
-  state.textContent = lost ? 'SEM RASTREIO' : GAIT[locomotion.gait];
-  state.dataset.gait = lost ? '' : locomotion.gait;
-  element('numbers').textContent =
-    `${Math.round(locomotion.cadenceSpm)} passos/min · intensidade ${Math.round(locomotion.intensity01 * 100)}%`;
+  setText('state', lost ? 'SEM RASTREIO' : GAIT[locomotion.gait]);
+  const gait = lost ? '' : locomotion.gait;
+  if (state.dataset.gait !== gait) state.dataset.gait = gait;
+  setText('numbers', `${Math.round(locomotion.cadenceSpm)} passos/min · intensidade ${Math.round(locomotion.intensity01 * 100)}%`);
   const advice = framingAdvice(snapshot);
-  element('advice').textContent = head.update(snapshot)
+  setText('advice', head.update(snapshot)
     ? 'Sua cabeça saiu da imagem'
     : advice
       ? ADVICE[advice]
-      : '';
-  draw(snapshot);
+      : '');
+  const drawMs = draw(snapshot);
+  return { pipelineMs, drawMs };
 }
 
 function watch(landmarker: PoseLandmarker): void {
@@ -101,7 +139,9 @@ function watch(landmarker: PoseLandmarker): void {
     }
   };
   const measure = (now: number) => {
+    const inferenceStartedAt = performance.now();
     const result = landmarker.detectForVideo(video, now);
+    timings.inference.push(performance.now() - inferenceStartedAt);
     const snapshot: PoseSnapshot = {
       timestampMs: now,
       landmarks: result.landmarks[0] ?? [],
@@ -112,7 +152,10 @@ function watch(landmarker: PoseLandmarker): void {
       frameHeight: video.videoHeight,
     };
     offer(recording?.push(snapshot));
-    show(snapshot);
+    const { pipelineMs, drawMs } = show(snapshot);
+    timings.pipeline.push(pipelineMs);
+    timings.draw.push(drawMs);
+    reportTimings(now);
   };
   video.requestVideoFrameCallback(onFrame);
 }
