@@ -44,10 +44,19 @@ type FormWindowEntry = {
   t: number;
   vertical: number;
   lateral: number;
-  armLeft: number;
-  armRight: number;
+  leftWrist: number;
+  leftElbow: number;
+  rightWrist: number;
+  rightElbow: number;
   knee: number;
 };
+
+/** One landmark per window: mixing wrist and elbow heights when a wrist flickers reads as huge swing. */
+function armChannelRms(wrists: readonly number[], elbows: readonly number[], total: number): number {
+  const finiteWrists = wrists.filter(Number.isFinite);
+  if (finiteWrists.length >= Math.max(2, Math.ceil(total * 0.5))) return rmsCentered(finiteWrists);
+  return rmsCentered(elbows);
+}
 
 function rmsCentered(values: readonly number[]): number {
   const finite = values.filter(Number.isFinite);
@@ -132,10 +141,11 @@ export class LocomotionAnalyzer {
     snapshot: PoseSnapshot,
     nowMs: number,
     suspend = false,
-    landed = false,
+    grounded = !suspend,
+    jumped = false,
   ): { cadence: CadenceResult; measurement: CadenceResult; reading: LocomotionReading } {
     if (sample) this.lastMeasuredAtMs = sample.timestampMs;
-    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend, landed);
+    const torsoCadence = this.cadenceTracker.update(sample, nowMs, suspend, grounded, jumped);
     const armCadence = this.armCadenceTracker.update(snapshot, nowMs);
     const cadence = this.fuseCadence(torsoCadence, armCadence, nowMs, sample !== undefined);
     const measurementAgeMs =
@@ -318,14 +328,14 @@ export class LocomotionAnalyzer {
       const torsoMid = (sample.shoulders.left + sample.shoulders.right) / 2;
       const width = Math.max(sample.shoulders.width, 1e-6);
       const relative = (value: number) => (Number.isFinite(value) ? (value - torsoMid) / width : Number.NaN);
-      const leftArm = [sample.shoulders.leftWrist, sample.shoulders.leftElbow].filter(Number.isFinite);
-      const rightArm = [sample.shoulders.rightWrist, sample.shoulders.rightElbow].filter(Number.isFinite);
       this.formWindow.push({
         t: nowMs,
         vertical: torsoMid / width,
         lateral: sample.shoulders.x / width,
-        armLeft: leftArm.length ? relative(leftArm[0]!) : Number.NaN,
-        armRight: rightArm.length ? relative(rightArm[0]!) : Number.NaN,
+        leftWrist: relative(sample.shoulders.leftWrist),
+        leftElbow: relative(sample.shoulders.leftElbow),
+        rightWrist: relative(sample.shoulders.rightWrist),
+        rightElbow: relative(sample.shoulders.rightElbow),
         knee: Number.isFinite(sample.shoulders.kneeDelta) ? sample.shoulders.kneeDelta / width : Number.NaN,
       });
     }
@@ -334,12 +344,17 @@ export class LocomotionAnalyzer {
       rmsCentered(this.formWindow.map((entry) => entry.vertical)) / VERTICAL_BOUNCE_FULL_SW,
     );
     const lateralSway01 = clamp01(rmsCentered(this.formWindow.map((entry) => entry.lateral)) / LATERAL_SWAY_FULL_SW);
-    const armSwing01 = clamp01(
-      (rmsCentered(this.formWindow.map((entry) => entry.armLeft)) +
-        rmsCentered(this.formWindow.map((entry) => entry.armRight))) /
-        2 /
-        ARM_SWING_FULL_SW,
+    const leftArmRms = armChannelRms(
+      this.formWindow.map((entry) => entry.leftWrist),
+      this.formWindow.map((entry) => entry.leftElbow),
+      this.formWindow.length,
     );
+    const rightArmRms = armChannelRms(
+      this.formWindow.map((entry) => entry.rightWrist),
+      this.formWindow.map((entry) => entry.rightElbow),
+      this.formWindow.length,
+    );
+    const armSwing01 = clamp01((leftArmRms + rightArmRms) / 2 / ARM_SWING_FULL_SW);
     const kneeLift01 = clamp01(rmsCentered(this.formWindow.map((entry) => entry.knee)) / KNEE_LIFT_FULL_SW);
 
     const elbows: number[] = [];
@@ -399,6 +414,7 @@ export class LocomotionAnalyzer {
     }
     if (this.gait === 'run') {
       if (!movingEvidence || spm <= 0) {
+        this.belowRunSince = undefined;
         this.stillSince ??= nowMs;
         if (nowMs - this.stillSince >= STILL_HOLD_MS) this.setGait('still');
         return;

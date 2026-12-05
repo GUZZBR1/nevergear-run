@@ -28,6 +28,7 @@ describe('createPoseLandmarker', () => {
   });
 
   it('falls back to CPU using the same classic fileset when GPU initialization fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const cpuLandmarker = { id: 'cpu' } as unknown as PoseLandmarker;
     const resolveFileset = vi.fn(async () => FILESET);
     const createFromOptions = vi.fn(async (_fileset, options: PoseLandmarkerOptions) => {
@@ -38,6 +39,8 @@ describe('createPoseLandmarker', () => {
     const result = await createPoseLandmarker(MODEL_PATH, { resolveFileset, createFromOptions });
 
     expect(result).toBe(cpuLandmarker);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
     expect(resolveFileset).toHaveBeenCalledTimes(1);
     expect(resolveFileset).toHaveBeenCalledWith('/mediapipe/wasm', false);
     expect(createFromOptions).toHaveBeenCalledTimes(2);
@@ -56,12 +59,14 @@ describe('createPoseLandmarker', () => {
   });
 
   it('propagates the error when both GPU and CPU initialization fail', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const resolveFileset = vi.fn(async () => FILESET);
     const createFromOptions = vi.fn(async (_fileset, options: PoseLandmarkerOptions) => {
       throw new Error(`${options.baseOptions?.delegate} failed`);
     });
 
     await expect(createPoseLandmarker(MODEL_PATH, { resolveFileset, createFromOptions })).rejects.toThrow('CPU failed');
+    warn.mockRestore();
     expect(resolveFileset).toHaveBeenCalledTimes(1);
     expect(createFromOptions).toHaveBeenCalledTimes(2);
   });

@@ -129,7 +129,11 @@ class FakeContext {
   listener = Object.fromEntries(
     ['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ'].map((k) => [k, param()]),
   );
-  constructor(readonly options?: AudioContextOptions) { FakeContext.last = this; }
+  readonly options?: AudioContextOptions;
+  constructor(options?: AudioContextOptions) {
+    this.options = options;
+    FakeContext.last = this;
+  }
   state = 'suspended';
   currentTime = 0;
   sampleRate = 48_000;
@@ -204,7 +208,10 @@ class FakeBridge implements MultiplayerVoiceBridge {
   sent: [string, VoiceSignal][] = [];
   signal?: (from: string, signal: VoiceSignal) => void;
   update?: (update: PeersUpdate) => void;
-  constructor(readonly localPlayerId: string) {}
+  readonly localPlayerId: string;
+  constructor(localPlayerId: string) {
+    this.localPlayerId = localPlayerId;
+  }
   sendSignal(to: string, signal: VoiceSignal) { this.sent.push([to, signal]); }
   onSignal(handler: (from: string, signal: VoiceSignal) => void) { this.signal = handler; return () => { this.signal = undefined; }; }
   onPeersUpdate(handler: (update: PeersUpdate) => void) { this.update = handler; return () => { this.update = undefined; }; }
@@ -215,8 +222,12 @@ class FakeWorkletNode extends FakeNode {
   static starts = true;
   channelCount = 2;
   channelCountMode = 'max';
-  constructor(context: FakeContext, readonly name: string, readonly options: { processorOptions: { maxChannels: number } }) {
+  readonly name: string;
+  readonly options: { processorOptions: { maxChannels: number } };
+  constructor(context: FakeContext, name: string, options: { processorOptions: { maxChannels: number } }) {
     super();
+    this.name = name;
+    this.options = options;
     context.worklets.push(this);
     const port = this.port as { onmessage?: (event: { data: string }) => void };
     if (FakeWorkletNode.starts) setImmediate(() => port.onmessage?.({ data: 'ready' }));

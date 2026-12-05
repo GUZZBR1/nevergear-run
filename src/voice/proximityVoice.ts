@@ -82,11 +82,12 @@ export class ProximityVoice {
   private asking: Promise<void> = Promise.resolve();
   private muted = false;
   private disposed = false;
+  private readonly bridge: MultiplayerVoiceBridge;
+  private readonly options: ProximityVoiceOptions;
 
-  constructor(
-    private readonly bridge: MultiplayerVoiceBridge,
-    private readonly options: ProximityVoiceOptions = {},
-  ) {
+  constructor(bridge: MultiplayerVoiceBridge, options: ProximityVoiceOptions = {}) {
+    this.bridge = bridge;
+    this.options = options;
     this.config = sanitizeConfig(options.config);
   }
 

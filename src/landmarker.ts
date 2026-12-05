@@ -26,7 +26,8 @@ export async function createPoseLandmarker(
   const createFromOptions =
     deps.createFromOptions ?? ((fileset, options) => PoseLandmarker.createFromOptions(fileset, options));
 
-  const fileset = await resolveFileset('/mediapipe/wasm', false);
+  const base = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+  const fileset = await resolveFileset(`${base}mediapipe/wasm`, false);
   const create = (delegate: 'GPU' | 'CPU') =>
     createFromOptions(fileset, {
       baseOptions: { modelAssetPath, delegate },
@@ -37,5 +38,8 @@ export async function createPoseLandmarker(
       minTrackingConfidence: 0.38,
     });
 
-  return create('GPU').catch(() => create('CPU'));
+  return create('GPU').catch((gpuError: unknown) => {
+    console.warn('MediaPipe GPU delegate failed; falling back to CPU.', gpuError);
+    return create('CPU');
+  });
 }

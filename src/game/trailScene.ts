@@ -114,11 +114,15 @@ export class TrailScene {
   private readonly point = new THREE.Vector3();
   private readonly look = new THREE.Vector3();
   private readonly resizeObserver: ResizeObserver;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly onAssetProgress: (loaded: number, total: number) => void;
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
-    private readonly onAssetProgress: (loaded: number, total: number) => void,
+    canvas: HTMLCanvasElement,
+    onAssetProgress: (loaded: number, total: number) => void,
   ) {
+    this.canvas = canvas;
+    this.onAssetProgress = onAssetProgress;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;

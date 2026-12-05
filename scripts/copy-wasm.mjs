@@ -12,8 +12,11 @@ for (const file of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm'])
   await copyFile(new URL(file, source), new URL(file, target));
 
 const models = new URL('public/mediapipe/models/', root);
-for (const line of (await readFile(new URL('SHA256SUMS', models), 'utf8')).trim().split('\n')) {
+for (const rawLine of (await readFile(new URL('SHA256SUMS', models), 'utf8')).split(/\r?\n/)) {
+  const line = rawLine.trim();
+  if (!line || line.startsWith('#')) continue;
   const [expected, file] = line.split(/\s+/);
+  if (!expected || !file) throw new Error(`Invalid SHA256SUMS line: ${line}`);
   const actual = createHash('sha256').update(await readFile(new URL(file, models))).digest('hex');
   if (actual !== expected) throw new Error(`Checksum mismatch: ${file}`);
 }

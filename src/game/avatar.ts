@@ -109,9 +109,10 @@ export class CharacterRig {
   private readonly actions: Array<Record<Slot, THREE.AnimationAction>> = [];
   private phase = 0;
   private dance = 0;
+  private readonly visual: THREE.Group;
 
   constructor(
-    private readonly visual: THREE.Group,
+    visual: THREE.Group,
     body: THREE.Object3D,
     attachments: THREE.Object3D[],
     clips: ReadonlyMap<string, THREE.AnimationClip>,
@@ -119,6 +120,7 @@ export class CharacterRig {
     skinMaps: Record<BodyType, Record<SkinTone, THREE.Texture>>,
     glasses: THREE.BufferGeometry,
   ) {
+    this.visual = visual;
     const bounds = new THREE.Box3().setFromObject(body);
     const height = Math.max(bounds.getSize(new THREE.Vector3()).y, 0.001);
     const scale = 1.72 / height;
