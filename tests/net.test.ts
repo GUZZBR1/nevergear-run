@@ -17,10 +17,10 @@ describe('wire format', () => {
   });
 
   it('stays under 80 bytes and rejects nonsense', () => {
-    const text = encodeState({ s: 987654.321, laneOffset: -2.123456, speed: 11.98765, dance: true, avatar: 511 });
+    const text = encodeState({ s: 987654.321, laneOffset: -2.123456, speed: 11.98765, dance: true, avatar: 511, finished: true });
     expect(text.length).toBeLessThan(80);
     expect(parseState(JSON.parse(text))).toBeDefined();
-    for (const bad of [null, {}, [1, 2, 3], [-1, 0, 0, 0, 0], [0, 9, 0, 0, 0], [0, 0, 99, 0, 0], [0, 0, 0, 0, 1.5], [0, 0, '1', 0, 0]])
+    for (const bad of [null, {}, [1, 2, 3], [-1, 0, 0, 0, 0, 0], [0, 9, 0, 0, 0, 0], [0, 0, 99, 0, 0, 0], [0, 0, 0, 0, 1.5, 0], [0, 0, '1', 0, 0, 0], [0, 0, 0, 0, 0, 2]])
       expect(parseState(bad)).toBeUndefined();
   });
 });
@@ -53,8 +53,8 @@ describe('relay', () => {
     const second = await b.next();
     expect(second).toMatchObject({ t: 'welcome', peers: [first.id] });
     expect(await a.next()).toEqual({ t: 'join', id: second.id });
-    b.socket.send('[10,0,3,0,5]');
-    expect(await a.next()).toEqual({ t: 'state', id: second.id, d: [10, 0, 3, 0, 5] });
+    b.socket.send('[10,0,3,0,5,0]');
+    expect(await a.next()).toEqual({ t: 'state', id: second.id, d: [10, 0, 3, 0, 5, 0] });
     b.socket.send('not json');
     const deep = `{"to":${first.id},"signal":{"a":${'['.repeat(5000)}${']'.repeat(5000)}}}`;
     b.socket.send(deep);
@@ -101,11 +101,15 @@ describe('relay', () => {
     const b = connect(undefined, at);
     const second = await b.next();
     await a.next();
-    b.socket.send('[1300,0,3,0,5]');
+    // Just short of the line: the wire rounds it up to 1300, which must not count.
+    const near = { s: 1299.998, laneOffset: 0, speed: 3, dance: false, avatar: 5 };
+    b.socket.send(encodeState({ ...near, finished: false }));
+    expect(await a.next()).toEqual({ t: 'state', id: second.id, d: [1300, 0, 3, 0, 5, 0] });
+    b.socket.send(encodeState({ ...near, s: 1300.001, finished: true }));
     expect(await b.next()).toEqual({ t: 'finish', id: second.id, order: 1, you: true });
     expect(await a.next()).toEqual({ t: 'finish', id: second.id, order: 1, you: false });
     expect(await a.next()).toMatchObject({ t: 'state' });
-    a.socket.send('[1300.5,0,3,0,5]');
+    a.socket.send('[1300.5,0,3,0,5,1]');
     expect(await a.next()).toEqual({ t: 'finish', id: first.id, order: 2, you: true });
     const c = connect(undefined, at);
     await c.next();

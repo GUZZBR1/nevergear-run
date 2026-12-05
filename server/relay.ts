@@ -3,7 +3,6 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_PLAYERS, parseState, RELAY_PATH, type ServerMessage } from '../src/net/protocol.ts';
-import { TRAIL_LENGTH } from '../src/trail/math.ts';
 
 /** Signalling messages carry session descriptions; nothing legitimate is bigger. */
 const MAX_BYTES = 16 * 1024;
@@ -92,8 +91,8 @@ export function attachRelay(server: UpgradeSource): void {
         }
         const state = parseState(message);
         if (state) {
-          // A distance back under the lap means a new race.
-          if (state[0] < TRAIL_LENGTH) finishes.delete(id);
+          // A runner no longer saying it finished has started a new race.
+          if (!state[5]) finishes.delete(id);
           else if (!finishes.has(id)) {
             const order = nextOrder++;
             finishes.set(id, order);

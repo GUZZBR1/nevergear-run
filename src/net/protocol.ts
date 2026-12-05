@@ -13,12 +13,14 @@ export interface RunnerState {
   laneOffset: number;
   speed: number;
   dance: boolean;
+  /** Said by the runner itself: a rounded distance must never count as crossing the line. */
+  finished: boolean;
   /** An `Appearance` packed into one small integer. */
   avatar: number;
 }
 
 /** Sent by a client as a bare array, so a state stays well under 80 bytes. */
-export type WireState = [number, number, number, 0 | 1, number];
+export type WireState = [number, number, number, 0 | 1, number, 0 | 1];
 
 export type ServerMessage =
   | { t: 'welcome'; id: number; peers: number[] }
@@ -59,22 +61,31 @@ export function unpackAppearance(value: number): Appearance {
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export const encodeState = (state: RunnerState): string =>
-  JSON.stringify([round(state.s), round(state.laneOffset), round(state.speed), state.dance ? 1 : 0, state.avatar]);
+  JSON.stringify([
+    round(state.s),
+    round(state.laneOffset),
+    round(state.speed),
+    state.dance ? 1 : 0,
+    state.avatar,
+    state.finished ? 1 : 0,
+  ]);
 
 /** Other players are untrusted: anything out of range is dropped. */
 export function parseState(value: unknown): WireState | undefined {
-  if (!Array.isArray(value) || value.length !== 5 || !value.every((v) => typeof v === 'number' && Number.isFinite(v)))
+  if (!Array.isArray(value) || value.length !== 6 || !value.every((v) => typeof v === 'number' && Number.isFinite(v)))
     return undefined;
-  const [s, lane, speed, dance, avatar] = value as number[];
+  const [s, lane, speed, dance, avatar, finished] = value as number[];
   if (s! < 0 || s! > 1e6 || Math.abs(lane!) > 3 || speed! < 0 || speed! > 12) return undefined;
+  if (finished !== 0 && finished !== 1) return undefined;
   if ((dance !== 0 && dance !== 1) || !Number.isInteger(avatar) || avatar! < 0 || avatar! > 511) return undefined;
   return value as WireState;
 }
 
-export const decodeState = ([s, laneOffset, speed, dance, avatar]: WireState): RunnerState => ({
+export const decodeState = ([s, laneOffset, speed, dance, avatar, finished]: WireState): RunnerState => ({
   s,
   laneOffset,
   speed,
   dance: dance === 1,
   avatar,
+  finished: finished === 1,
 });

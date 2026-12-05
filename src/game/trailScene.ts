@@ -201,7 +201,7 @@ export class TrailScene {
     remote.state = state;
     const now = performance.now();
     remote.receivedAt = now;
-    if (state.s < TRAIL_LENGTH) this.finishOrders.delete(id);
+    if (!state.finished) this.finishOrders.delete(id);
     if (remote.avatar !== state.avatar && now - remote.builtAt >= REBUILD_EVERY_MS && this.scenery) {
       remote.builtAt = now;
       remote.rig?.dispose();
@@ -236,7 +236,7 @@ export class TrailScene {
 
   /** What the other players need to draw this one. */
   localState(avatar: number): RunnerState {
-    return { s: this.lapPosition(), laneOffset: this.playerLane, speed: this.playerSpeed, dance: this.dancing, avatar };
+    return { s: this.lapPosition(), laneOffset: this.playerLane, speed: this.playerSpeed, dance: this.dancing, avatar, finished: this.finished };
   }
 
   update(dt: number, telemetry: RunnerTelemetry, options: { dance: boolean; stopped: boolean; inspecting: boolean }): RaceHud {

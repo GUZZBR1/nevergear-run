@@ -1,4 +1,4 @@
-/** The lap, in metres: the map is built to it and the relay orders finishers by it. */
+/** The lap, in metres: the map is built to it. */
 export const TRAIL_LENGTH = 1300;
 
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
