@@ -1,3 +1,4 @@
+import { ContinuousSpeedEstimator, type ContinuousSpeedReading } from './detector/continuousSpeed.ts';
 import { upsideDown } from './detector/framing.ts';
 import { JumpDetector } from './detector/jumpDetector.ts';
 import { LocomotionAnalyzer, type LocomotionReading } from './detector/locomotion.ts';
@@ -10,6 +11,8 @@ const SHOULDERS = [11, 12] as const;
 const COAST_TIMEOUT_MS = 600;
 const COAST_HALF_LIFE_MS = 150;
 const COAST_MIN_SPEED01 = 0.02;
+/** Jump detection is necessarily causal; discard the short ascent already ingested before recognition. */
+const JUMP_ASCENT_LOOKBACK_MS = 200;
 
 export interface Controls {
   sprintSpeed01: number;
@@ -22,6 +25,7 @@ export type RunEvent = { type: 'jump' } | { type: 'step'; side: 'left' | 'right'
 export interface RunResult {
   controls: Controls;
   locomotion: LocomotionReading;
+  continuous: ContinuousSpeedReading;
   events: RunEvent[];
 }
 
@@ -30,40 +34,39 @@ export class RunPipeline {
   private readonly gate = new TrackingGate(SHOULDERS);
   private readonly channel = new TorsoVerticalChannel();
   private readonly analyzer = new LocomotionAnalyzer();
+  private readonly continuousSpeed = new ContinuousSpeedEstimator();
   private readonly jump = new JumpDetector();
   private confirmed = false;
-  private gateTracked = false;
   private coast?: { speed01: number; cadenceSpm: number; measuredAt: number };
 
   update(input: PoseSnapshot): RunResult {
     // Hips above shoulders is an impossible skeleton: treat the frame as having no player.
     const snapshot = upsideDown(input) ? { ...input, landmarks: [], worldLandmarks: [] } : input;
     const empty = { ...snapshot, landmarks: [], worldLandmarks: [] };
-    const sample = this.channel.update(snapshot, this.gateTracked ? STAY_TRACKED_FLOOR : undefined);
-    // Only frames with a usable torso geometry advance TrackingGate confirmation and extend the
-    // grace window; confident-but-collapsed shoulders count as missing and stay lost past timeout.
-    const tracking = this.gate.evaluate(sample ? snapshot : empty);
-    this.gateTracked = tracking.state === 'tracked';
-    if (tracking.state === 'tracked') this.confirmed = true;
-    else if (tracking.state === 'lost') this.confirmed = false;
+    const sample = this.channel.update(snapshot, this.confirmed ? STAY_TRACKED_FLOOR : undefined);
+    const tracking = this.gate.evaluate(snapshot, SHOULDERS, 'image', Boolean(sample));
+    this.confirmed = tracking.confirmed;
     const current = { ...snapshot, trackingState: tracking.state, bodyConfidence: tracking.confidence };
 
     const eligible =
       tracking.state === 'tracked' ||
-      (this.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
+      (tracking.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
     const now = snapshot.timestampMs;
     const events: RunEvent[] = [];
 
     if (sample && eligible) {
       const jumped = this.jump.update(sample);
+      const cadenceSuspended = this.jump.suppressesCadence(now);
       const { cadence, reading } = this.analyzer.update(
         sample,
         current,
         now,
-        this.jump.suppressesCadence(now),
+        cadenceSuspended,
         this.jump.isGrounded,
         jumped,
       );
+      if (jumped) this.continuousSpeed.discardSince(now - JUMP_ASCENT_LOOKBACK_MS);
+      const continuous = this.continuousSpeed.update(sample, now, { suspend: cadenceSuspended });
       this.coast =
         cadence.speed01 > 0
           ? { speed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, measuredAt: now }
@@ -73,6 +76,7 @@ export class RunPipeline {
       return {
         controls: { sprintSpeed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, trackingState: tracking.state },
         locomotion: reading,
+        continuous,
         events,
       };
     }
@@ -81,15 +85,18 @@ export class RunPipeline {
       this.forget();
       const lostSnapshot = { ...empty, trackingState: 'lost' as const, bodyConfidence: 0 };
       const locomotion = this.analyzer.update(undefined, lostSnapshot, now, false).reading;
+      const continuous = this.continuousSpeed.update(undefined, now);
       return {
         controls: { sprintSpeed01: 0, cadenceSpm: 0, trackingState: 'lost' },
         locomotion,
+        continuous,
         events,
       };
     }
     const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
+    const continuous = this.continuousSpeed.update(undefined, now, { suspend: this.jump.suppressesCadence(now) });
     const controls = { ...this.coasted(now), trackingState: 'degraded' as const };
-    return { controls, locomotion, events };
+    return { controls, locomotion, continuous, events };
   }
 
   /** Carries the last measured speed through a short tracking hole, fading to zero. */
@@ -106,12 +113,12 @@ export class RunPipeline {
   reset(): void {
     this.forget();
     this.gate.reset();
-    this.gateTracked = false;
   }
 
   /** Drops everything measured from a player who is gone. */
   private forget(): void {
     this.analyzer.reset();
+    this.continuousSpeed.reset();
     this.jump.reset();
     this.channel.reset();
     this.confirmed = false;

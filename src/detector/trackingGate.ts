@@ -8,7 +8,7 @@ const CORE_BODY_LANDMARKS = [11, 12, 23, 24] as const;
  */
 const CONFIDENCE_FLOOR = 0.5;
 /**
- * Dual-threshold hysteresis floor to STAY in 'tracked' once confirmed: fast motion blur dips
+ * Dual-threshold hysteresis floor for a previously confirmed runner: fast motion blur dips
  * MediaPipe's landmark visibility score by ~15-25% even while the ROI tracker is still locked on.
  */
 export const STAY_TRACKED_FLOOR = 0.35;
@@ -31,9 +31,8 @@ type LandmarkSpace = 'image' | 'world';
 
 /**
  * Temporal hysteresis on body-part visibility: 'tracked' after a few consecutive good
- * frames, 'lost' only after a sustained blackout, 'degraded' in between. A single good
- * frame restarts the blackout window — degraded can last indefinitely under marginal
- * light, which is the honest answer for a body the camera half-sees.
+ * frames, 'lost' only after a sustained blackout, 'degraded' in between. Once confirmed,
+ * the lower confidence floor survives unusable geometry until the last usable frame expires.
  */
 export class TrackingGate {
   private readonly requiredIndices: readonly number[];
@@ -41,6 +40,7 @@ export class TrackingGate {
   private goodFrames = 0;
   private lastGoodAt?: number;
   private state: TrackingState = 'lost';
+  private confirmed = false;
 
   constructor(requiredIndices: readonly number[] = CORE_BODY_LANDMARKS, space: LandmarkSpace = 'image') {
     this.requiredIndices = requiredIndices;
@@ -51,30 +51,53 @@ export class TrackingGate {
     snapshot: PoseSnapshot,
     requiredIndices: readonly number[] = this.requiredIndices,
     space: LandmarkSpace = this.space,
-  ): { state: TrackingState; confidence: number } {
+    /** Whether the joints form geometry usable by the motion detectors. */
+    geometryValid = true,
+  ): { state: TrackingState; confidence: number; confirmed: boolean } {
     const points = space === 'world' ? snapshot.worldLandmarks : snapshot.landmarks;
     const required = requiredIndices.map((index) => points[index]);
     const complete = required.length > 0 && required.every((point) => point !== undefined);
-    const confidence = complete ? landmarkConfidence(...required) : 0;
-    const activeFloor = this.state === 'tracked' ? STAY_TRACKED_FLOOR : CONFIDENCE_FLOOR;
-    if (complete && confidence >= activeFloor) {
-      if (confidence >= CONFIDENCE_FLOOR) this.goodFrames += 1;
+    const observedConfidence = complete ? landmarkConfidence(...required) : 0;
+    const blackoutMs =
+      this.lastGoodAt === undefined ? Number.POSITIVE_INFINITY : snapshot.timestampMs - this.lastGoodAt;
+    if (blackoutMs >= LOST_AFTER_MS) {
+      this.goodFrames = 0;
+      this.lastGoodAt = undefined;
+      this.confirmed = false;
+      this.state = 'lost';
+    }
+
+    const confidence = geometryValid ? observedConfidence : 0;
+    if (!geometryValid) {
+      this.goodFrames = 0;
+      this.state = this.lastGoodAt === undefined ? 'lost' : 'degraded';
+      return { state: this.state, confidence, confirmed: this.confirmed };
+    }
+
+    const activeFloor = this.confirmed ? STAY_TRACKED_FLOOR : CONFIDENCE_FLOOR;
+    if (complete && observedConfidence >= activeFloor) {
+      if (observedConfidence >= CONFIDENCE_FLOOR) this.goodFrames += 1;
+      else this.goodFrames = 0;
       this.lastGoodAt = snapshot.timestampMs;
-      if (this.goodFrames >= GOOD_FRAMES_TO_TRACKED) this.state = 'tracked';
-      else if (this.state !== 'tracked') this.state = 'degraded';
+      if (this.confirmed) this.state = 'tracked';
+      else if (this.goodFrames >= GOOD_FRAMES_TO_TRACKED) {
+        this.confirmed = true;
+        this.state = 'tracked';
+      } else this.state = 'degraded';
     } else {
       this.goodFrames = 0;
-      const blackoutMs =
-        this.lastGoodAt === undefined ? Number.POSITIVE_INFINITY : snapshot.timestampMs - this.lastGoodAt;
-      if (blackoutMs >= LOST_AFTER_MS) this.state = 'lost';
-      else this.state = 'degraded';
+      if (this.lastGoodAt === undefined) {
+        this.state = 'lost';
+        this.confirmed = false;
+      } else this.state = 'degraded';
     }
-    return { state: this.state, confidence };
+    return { state: this.state, confidence, confirmed: this.confirmed };
   }
 
   reset(): void {
     this.goodFrames = 0;
     this.lastGoodAt = undefined;
     this.state = 'lost';
+    this.confirmed = false;
   }
 }

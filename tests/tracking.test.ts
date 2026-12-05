@@ -82,6 +82,28 @@ describe('RunPipeline tracking handoff and coasting', () => {
     }
   });
 
+  it('recovers a confirmed runner after one collapsed-shoulder frame during motion blur', () => {
+    const pipeline = new RunPipeline();
+    let result = pipeline.update(runningFrame(0, 0.9));
+    for (let t = 33; t <= 1980; t += 33) result = pipeline.update(runningFrame(t, 0.9));
+    expect(result.locomotion.gait).toBe('run');
+
+    const collapsed = runningFrame(2013, 0.9);
+    collapsed.landmarks = collapsed.landmarks.map((point, index) =>
+      index === 11 || index === 12 ? { ...point, x: 0.5 } : point,
+    );
+    expect(pipeline.update(collapsed).controls.trackingState).toBe('degraded');
+
+    result = pipeline.update(runningFrame(2046, 0.42));
+    expect(result.controls.trackingState).toBe('tracked');
+    for (let t = 2079; t <= 3300; t += 33) {
+      result = pipeline.update(runningFrame(t, 0.42));
+      expect(result.controls.trackingState).toBe('tracked');
+    }
+    expect(result.controls.sprintSpeed01).toBeGreaterThan(0);
+    expect(result.locomotion.gait).toBe('run');
+  });
+
   it('stays lost across sustained collapsed shoulder widths and requires 3 usable frames to recover', () => {
     const collapsed = (t: number) => {
       const base = pose(t);
@@ -113,7 +135,9 @@ describe('RunPipeline tracking handoff and coasting', () => {
       }
     }
     expect(lostAt).toBeDefined();
-    expect(lostAt!).toBeLessThan(2000);
+    const lastUsableAt = 990;
+    expect(lostAt!).toBeGreaterThanOrEqual(lastUsableAt + LOST_AFTER_MS);
+    expect(lostAt!).toBeLessThan(lastUsableAt + LOST_AFTER_MS + 33);
     // Recovery requires 3 consecutive usable poses (an intervening collapsed pose resets the count).
     expect(pipeline.update(pose(4033)).controls.trackingState).toBe('degraded');
     expect(pipeline.update(pose(4066)).controls.trackingState).toBe('degraded');
