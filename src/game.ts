@@ -4,15 +4,7 @@ import type { PoseSnapshot } from './detector/types.ts';
 import { RunPipeline } from './pipeline.ts';
 import { watchCamera } from './vision/cameraFeed.ts';
 import { createPoseLandmarker } from './vision/createLandmarker.ts';
-import {
-  DEFAULT_APPEARANCE,
-  HAIR_COLORS,
-  HAIR_OPTIONS,
-  type Appearance,
-  type HairColor,
-  type HairStyle,
-  type SkinTone,
-} from './game/avatar.ts';
+import { CHARACTERS, DEFAULT_APPEARANCE, type Appearance } from './game/characters.ts';
 import { TrailScene, type RaceHud, type RunnerTelemetry } from './game/trailScene.ts';
 import { ArmsUp } from './game/gestures.ts';
 import { DEFAULT_WEIGHT_KG, SessionStats } from './game/session.ts';
@@ -57,11 +49,7 @@ const query = new URLSearchParams(location.search);
 /** `?trailPreview=1` or `?s=250`: look around the map from the real player camera, without a race. */
 const preview = query.has('trailPreview') || query.has('s') || query.has('validate');
 const appearanceForm = element<HTMLFieldSetElement>('appearance-form');
-const bodySelect = element<HTMLSelectElement>('body-choice');
-const skinSelect = element<HTMLSelectElement>('skin-choice');
-const hairSelect = element<HTMLSelectElement>('hair-choice');
-const beardToggle = element<HTMLInputElement>('beard-toggle');
-const glassesToggle = element<HTMLInputElement>('glasses-toggle');
+const characterSelect = element<HTMLSelectElement>('character-choice');
 
 const pipeline = new RunPipeline();
 let stage: TrailScene | undefined;
@@ -92,39 +80,15 @@ const NO_PLAYER: RunnerTelemetry = {
 };
 let telemetry = NO_PLAYER;
 
-const colorButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-hair-color]')];
-const skinButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-skin]')];
 const laneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-lane]')];
 
 function buildChoices(): void {
-  hairSelect.innerHTML = HAIR_OPTIONS.map((option) => `<option value="${option.id}">${option.label}</option>`).join('');
-  hairSelect.value = DEFAULT_APPEARANCE.hair;
-  skinButtons.forEach((button) => {
-    const tone = button.dataset.skin;
-    button.setAttribute('aria-pressed', String(tone === DEFAULT_APPEARANCE.skin));
-  });
-  colorButtons.forEach((button) => {
-    const color = button.dataset.hairColor;
-    const option = HAIR_COLORS.find((item) => item.id === color);
-    if (option) button.style.setProperty('--swatch', option.swatch);
-    button.setAttribute('aria-pressed', String(color === DEFAULT_APPEARANCE.hairColor));
-  });
+  characterSelect.innerHTML = CHARACTERS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('');
+  characterSelect.value = DEFAULT_APPEARANCE.character;
 }
 
 function readAppearance(): Appearance {
-  const hairColor = colorButtons.find((button) => button.getAttribute('aria-pressed') === 'true')?.dataset.hairColor;
-  return {
-    body: bodySelect.value === 'female' ? 'female' : 'male',
-    skin: skinSelect.value === 'light' ? 'light' : 'dark',
-    hair: HAIR_OPTIONS.some((option) => option.id === hairSelect.value)
-      ? (hairSelect.value as HairStyle)
-      : DEFAULT_APPEARANCE.hair,
-    hairColor: HAIR_COLORS.some((option) => option.id === hairColor)
-      ? (hairColor as HairColor)
-      : DEFAULT_APPEARANCE.hairColor,
-    beard: beardToggle.checked,
-    glasses: glassesToggle.checked,
-  };
+  return { character: CHARACTERS.find(({ id }) => id === characterSelect.value)?.id ?? DEFAULT_APPEARANCE.character };
 }
 
 function updateAppearance(): void {
@@ -254,25 +218,7 @@ cameraButton.addEventListener('click', () => {
   else void startCamera();
 });
 
-for (const input of [bodySelect, skinSelect, hairSelect, beardToggle, glassesToggle])
-  input.addEventListener('change', updateAppearance);
-
-colorButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    colorButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
-    updateAppearance();
-  });
-});
-
-skinButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    const tone = button.dataset.skin;
-    if (tone !== 'dark' && tone !== 'light') return;
-    skinSelect.value = tone as SkinTone;
-    skinButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
-    updateAppearance();
-  });
-});
+characterSelect.addEventListener('change', updateAppearance);
 
 laneButtons.forEach((button) => {
   button.addEventListener('click', () => {
@@ -521,7 +467,7 @@ async function startGame(): Promise<void> {
   buildChoices();
   cameraButton.disabled = true;
   appearanceForm.disabled = true;
-  assetStatus.textContent = 'Carregando personagens e corrida Standard…';
+  assetStatus.textContent = 'Carregando personagens e cenário…';
   try {
     stage = new TrailScene(canvas, (loaded, total) => {
       assetStatus.textContent = `Carregando assets ${loaded}/${total}…`;
@@ -530,7 +476,7 @@ async function startGame(): Promise<void> {
     stage.setAppearance(readAppearance());
     appearanceForm.disabled = false;
     cameraButton.disabled = false;
-    assetStatus.textContent = 'Standard gratuito · 2 corpos · 5 cabelos · barba · 5 animações';
+    assetStatus.textContent = `${CHARACTERS.length} personagens Kenney Mini`;
     cameraStatus.textContent = 'Ligue a câmera para jogar ou segure Espaço para pré-visualizar';
     endButton.disabled = false;
     joinButton.disabled = false;
@@ -542,7 +488,7 @@ async function startGame(): Promise<void> {
     if (query.has('validate')) void validateRuntime(stage);
   } catch (error) {
     assetStatus.textContent = `Falha ao carregar os assets: ${error instanceof Error ? error.message : error}`;
-    cameraStatus.textContent = 'Confira os arquivos em public/assets/quaternius e recarregue a página.';
+    cameraStatus.textContent = 'Confira os arquivos em public/assets/kenney e recarregue a página.';
     cameraButton.disabled = true;
   }
 }

@@ -1,5 +1,5 @@
 // What goes over the wire. No dependencies: the relay in Node and the game share it.
-import type { Appearance } from '../game/avatar.ts';
+import { CHARACTERS, DEFAULT_APPEARANCE, type Appearance } from '../game/characters.ts';
 
 export const SEND_HZ = 15;
 /** The game draws six other runners, so the room holds seven. */
@@ -31,32 +31,11 @@ export type ServerMessage =
   | { t: 'finish'; id: number; order: number; you: boolean }
   | { t: 'state'; id: number; d: WireState };
 
-const BODIES = ['male', 'female'] as const;
-const SKINS = ['dark', 'light'] as const;
-const HAIRS = ['none', 'buzzed', 'buzzed-female', 'buns', 'long', 'parted'] as const;
-const COLORS = ['natural', 'copper', 'teal', 'violet'] as const;
+export const packAppearance = (a: Appearance): number => CHARACTERS.findIndex(({ id }) => id === a.character);
 
-export function packAppearance(a: Appearance): number {
-  return (
-    BODIES.indexOf(a.body) |
-    (SKINS.indexOf(a.skin) << 1) |
-    (HAIRS.indexOf(a.hair) << 2) |
-    (COLORS.indexOf(a.hairColor) << 5) |
-    (Number(a.beard) << 7) |
-    (Number(a.glasses) << 8)
-  );
-}
-
-export function unpackAppearance(value: number): Appearance {
-  return {
-    body: BODIES[value & 1]!,
-    skin: SKINS[(value >> 1) & 1]!,
-    hair: HAIRS[(value >> 2) & 7] ?? 'none',
-    hairColor: COLORS[(value >> 5) & 3]!,
-    beard: Boolean(value & 128),
-    glasses: Boolean(value & 256),
-  };
-}
+export const unpackAppearance = (value: number): Appearance => ({
+  character: CHARACTERS[value]?.id ?? DEFAULT_APPEARANCE.character,
+});
 
 const round = (value: number) => Math.round(value * 100) / 100;
 

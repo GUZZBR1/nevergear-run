@@ -82,15 +82,6 @@
       .field-label,legend { display:block; margin:0 0 6px; color:#506254; font:700 9px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; }
       select { width:100%; min-height:37px; padding:0 10px; border:1px solid #c6d2c2; border-radius:0; background:#fff; color:#284333; font-size:11px; }
       select:focus-visible,input:focus-visible,button:focus-visible,a:focus-visible { outline:3px solid #e66948; outline-offset:2px; }
-      .skin-row { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-      .skin-button { min-height:32px; border:1px solid #ced8ca; background:#fff; color:#536254; cursor:pointer; font:700 8px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.04em; text-transform:uppercase; }
-      .skin-button[aria-pressed="true"] { border-color:#3a6b48; background:#e7efdc; color:#244a36; box-shadow:inset 0 -2px #83a957; }
-      .color-row { display:flex; gap:7px; }
-      .color-button { width:28px; height:28px; padding:0; border:2px solid #fff; border-radius:50%; background:var(--swatch); box-shadow:0 0 0 1px #bdc9ba; cursor:pointer; }
-      .color-button[aria-pressed="true"] { box-shadow:0 0 0 2px #28583d; }
-      .toggle-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:2px; }
-      .toggle { display:flex; align-items:center; gap:7px; min-height:34px; padding:0 8px; border:1px solid #d0d9cd; background:white; color:#516153; font-size:9px; }
-      .toggle input { accent-color:#35754d; }
       .form-note { margin:13px 0 0; color:#788277; font-size:9px; line-height:1.45; }
       .source-link { display:inline-block; margin-top:10px; color:#356342; font:700 8px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.045em; text-transform:uppercase; }
       .below-grid { display:grid; grid-template-columns:1.3fr 1fr; gap:12px; padding:14px 0 25px; }
@@ -158,73 +149,19 @@
             <h1 id="page-title">Corra no lugar.<br />Avance na trilha.</h1>
             <p class="intro-copy">A câmera mede seu ritmo; o jogo controla o deslocamento e mistura as animações pela velocidade. Levante os dois braços para dançar.</p>
           </div>
-          <div class="build-tag">Quaternius Standard · CC0 · Three.js</div>
+          <div class="build-tag">Kenney · CC0 · Three.js</div>
         </section>
 
         <section class="layout" aria-label="Jogo e personalização do corredor">
           <div class="game-panel">
-            <div class="panel-top"><strong>Ilha da trilha · volta de 1,3 km · <span id="zone-output">Largada · Praça</span></strong><span id="gait-status" class="gait" data-gait="still" aria-live="polite">CÂMERA DESLIGADA</span></div>
-            <div class="stage">
-              <canvas id="trail-canvas" aria-label="Cena 3D da corrida em terceira pessoa" tabindex="0"></canvas>
-              <div class="hud" aria-label="Dados da corrida">
-                <div class="hud-tile"><span class="hud-label">Distância</span><span class="hud-value"><span id="distance-output">0</span><small> m</small></span></div>
-                <div class="hud-tile"><span class="hud-label">Ritmo</span><span class="hud-value"><span id="cadence-output">0</span><small> spm</small></span></div>
-                <div class="hud-tile"><span class="hud-label">Velocidade</span><span class="hud-value"><span id="speed-output">0,0</span><small> m/s</small></span></div>
-                <div class="hud-tile"><span class="hud-label">Colocação</span><span id="place-output" class="hud-value">1º / 1</span></div>
-              </div>
-              <div class="camera-card"><video id="camera-video" playsinline muted aria-label="Prévia espelhada da câmera"></video><div class="camera-caption">Prévia local · câmera</div></div>
-              <div class="stage-help">ESPAÇO · PRÉVIA &nbsp; ←/→ · FAIXA</div>
-              <pre id="report-output" class="report" hidden></pre>
-              <section id="summary" class="summary" aria-label="Resumo da corrida" hidden>
-                <h2>Resumo da corrida</h2>
-                <h3>Medido</h3><dl id="summary-measured"></dl>
-                <h3>Estimado</h3><dl id="summary-estimated"></dl>
-                <span class="seal">0 bytes de vídeo enviados para a nuvem</span>
-                <p id="summary-note"></p>
-                <button id="restart-button" class="primary-button" type="button">Nova corrida</button>
-              </section>
-            </div>
-            <div class="finish-row"><span id="finish-status">0% DA PROVA</span><button id="end-button" class="primary-button" type="button" disabled>Encerrar corrida</button></div>
-            <div class="progress-track" aria-label="Progresso da prova"><div id="race-progress"></div></div>
-            <div class="room"><button id="join-button" class="primary-button" type="button" disabled>Entrar na sala</button><button id="mic-button" class="primary-button" type="button" disabled>Ligar microfone</button><span id="net-status" role="status">Fora da sala</span><label>Peso (kg) <input id="weight-input" type="number" min="30" max="250" value="70" /></label></div>
-            <div class="controls-row">
-              <div class="camera-actions"><button id="camera-button" class="primary-button" type="button" disabled>Ligar câmera</button><span id="camera-status" role="status" aria-live="polite">Carregando…</span></div>
-              <div class="lane-controls" role="group" aria-label="Mudar de faixa"><span>Faixa</span><button type="button" data-lane="-1" aria-label="Mover para a esquerda">←</button><button type="button" data-lane="0" aria-label="Voltar ao centro">·</button><button type="button" data-lane="1" aria-label="Mover para a direita">→</button></div>
-            </div>
-          </div>
-
-          <aside class="custom-panel" aria-label="Personalização do avatar">
-            <div class="panel-top"><strong>Seu corredor</strong><span>Standard grátis</span></div>
+            <div class="panel-top"><strong>Seu corredor</strong><span>Kenney Mini</span></div>
             <div class="custom-content">
               <p id="asset-status" class="asset-status" role="status" aria-live="polite">Preparando modelos…</p>
               <fieldset id="appearance-form" disabled>
-                <label class="field"><span class="field-label">Corpo base</span><select id="body-choice"><option value="male">Superhero · masculino</option><option value="female">Superhero · feminino</option></select></label>
-                <div class="field">
-                  <span class="field-label">Tom de pele</span>
-                  <div class="skin-row" role="group" aria-label="Tom de pele">
-                    <button type="button" class="skin-button" data-skin="dark" aria-pressed="true">Escuro</button>
-                    <button type="button" class="skin-button" data-skin="light" aria-pressed="false">Claro</button>
-                  </div>
-                  <select id="skin-choice" class="sr-only" aria-hidden="true" tabindex="-1"><option value="dark">Escuro</option><option value="light">Claro</option></select>
-                </div>
-                <label class="field"><span class="field-label">Cabelo · Standard gratuito</span><select id="hair-choice"></select></label>
-                <div class="field">
-                  <span class="field-label">Cor do cabelo</span>
-                  <div class="color-row" role="group" aria-label="Cor do cabelo">
-                    <button type="button" class="color-button" data-hair-color="natural" aria-label="Cor natural" aria-pressed="true"></button>
-                    <button type="button" class="color-button" data-hair-color="copper" aria-label="Cobre" aria-pressed="false"></button>
-                    <button type="button" class="color-button" data-hair-color="teal" aria-label="Turquesa" aria-pressed="false"></button>
-                    <button type="button" class="color-button" data-hair-color="violet" aria-label="Lilás" aria-pressed="false"></button>
-                  </div>
-                </div>
-                <div class="toggle-row">
-                  <label class="toggle"><input id="glasses-toggle" type="checkbox" /> Óculos</label>
-                  <label class="toggle"><input id="beard-toggle" type="checkbox" /> Barba</label>
-                </div>
+                <label class="field"><span class="field-label">Personagem</span><select id="character-choice"></select></label>
               </fieldset>
-              <p class="form-note">Os óculos são uma peça geométrica feita no jogo. Cabelos, barba, corpos e clips vêm do ZIP Standard gratuito.</p>
-              <a class="source-link" href="https://quaternius.com/packs/universalbasecharacters.html" target="_blank" rel="noreferrer">Origem dos personagens ↗</a><br />
-              <a class="source-link" href="https://quaternius.itch.io/universal-animation-library" target="_blank" rel="noreferrer">Origem das animações ↗</a>
+              <p class="form-note">Personagens e cenário são da Kenney, em domínio público (CC0).</p>
+              <a class="source-link" href="https://kenney.nl/assets/mini-characters" target="_blank" rel="noreferrer">Origem dos personagens ↗</a>
             </div>
           </aside>
         </section>

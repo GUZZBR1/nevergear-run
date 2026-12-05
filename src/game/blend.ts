@@ -1,6 +1,6 @@
 // Continuous 1D blend from speed (m/s) to locomotion weights and one shared stride phase.
 
-export const LOCOMOTION = ['walk', 'run', 'sprint'] as const;
+export const LOCOMOTION = ['walk', 'sprint'] as const;
 export type Locomotion = (typeof LOCOMOTION)[number];
 export type Weights = Record<'idle' | Locomotion, number>;
 
@@ -8,8 +8,7 @@ export type Weights = Record<'idle' | Locomotion, number>;
 const ANCHORS = [
   ['idle', 0.1],
   ['walk', 1.8],
-  ['run', 3.5],
-  ['sprint', 6],
+  ['sprint', 4.5],
 ] as const;
 
 /**
@@ -18,13 +17,12 @@ const ANCHORS = [
  * The rate limits trade a little foot slide for a stride that never looks like slow motion.
  */
 export const STRIDES: Record<Locomotion, { duration: number; speed: number; offset: number; min: number; max: number }> = {
-  walk: { duration: 4 / 3, speed: 0.9, offset: 0, min: 0.6, max: 1.8 },
-  run: { duration: 14 / 15, speed: 4.96, offset: 0.95, min: 0.8, max: 1.4 },
-  sprint: { duration: 2 / 3, speed: 7.3, offset: 0.85, min: 0.8, max: 1.3 },
+  walk: { duration: 2 / 3, speed: 2.32, offset: 0.21, min: 0.6, max: 1.3 },
+  sprint: { duration: 1 / 2, speed: 3.78, offset: 0.35, min: 0.7, max: 1.4 },
 };
 
 export function blendWeights(speed: number): Weights {
-  const weights: Weights = { idle: 0, walk: 0, run: 0, sprint: 0 };
+  const weights: Weights = { idle: 0, walk: 0, sprint: 0 };
   const v = Math.abs(speed);
   const upper = ANCHORS.findIndex(([, at]) => v <= at);
   if (upper === 0) weights.idle = 1;

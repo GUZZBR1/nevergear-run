@@ -114,17 +114,6 @@ const samples: Record<Mode, { title: string; foot: string; ground: string; sky: 
         autoLoad: true,
       },
       {
-        id: 'quaternius',
-        title: 'Tree',
-        pack: 'Quaternius · Stylized Nature · CC0',
-        file: '/assets/showcase/quaternius-nature/Tree.glb',
-        size: '2.48 MB',
-        note: 'Folhagem maior e mais cheia; aproxima o palco de uma trilha fotogênica.',
-        detail: 'GLB original · texturas embutidas',
-        source: 'https://poly.pizza/m/aVOxaHRPWe',
-        targetHeight: 2.65,
-      },
-      {
         id: 'scitizia',
         title: 'Pinheiro',
         pack: 'Scitizia Nature 64 · CC0',
