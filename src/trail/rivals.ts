@@ -66,6 +66,9 @@ export function rivalStep(
   context: { grade: number; progress01: number; referenceSpeed: number; pull: number },
   dt: number,
 ): Effort {
+  if (!Number.isFinite(profile.endurance) || !(profile.endurance > 0)) {
+    throw new RangeError('Rival endurance must be a positive finite number');
+  }
   const { grade, progress01 } = context;
   const effort = progress01 < START_SHARE ? profile.start : progress01 >= KICK_SHARE ? profile.kick : 1;
   const tired = state.stamina01 < (state.gait === 'hike' ? HIKE_UNTIL_STAMINA : HIKE_BELOW_STAMINA);

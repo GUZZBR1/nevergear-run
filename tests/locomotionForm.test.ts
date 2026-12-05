@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PoseSnapshot } from '../src/detector/types.ts';
 import { LocomotionAnalyzer } from '../src/detector/locomotion.ts';
 import { TorsoVerticalChannel } from '../src/detector/torsoVertical.ts';
-import { pose, poseWithHipBounce } from './fixtures/syntheticPose';
+import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
 
 function harness() {
   const channel = new TorsoVerticalChannel();
@@ -87,5 +87,23 @@ describe('locomotion form measurement', () => {
     expect(Math.abs(last.form.torsoTwist)).toBeGreaterThan(0.4);
     for (const [key, value] of Object.entries(last.form))
       if (key !== 'visibility') expect(Number.isFinite(value)).toBe(true);
+  });
+
+  it('does not spike armSwing01 when wrist visibility flickers on a stationary player', () => {
+    const readings = drive((t) => {
+      const base = pose(t);
+      const hideWrist = Math.floor(t / 100) % 2 === 0;
+      const landmarks = base.landmarks.map((point, index) => {
+        if (index === 13) return { ...point, x: 0.4, y: 0.3, visibility: 0.9, presence: 0.9 };
+        if (index === 14) return { ...point, x: 0.6, y: 0.3, visibility: 0.9, presence: 0.9 };
+        if (index === 15)
+          return { ...point, x: 0.39, y: 0.48, visibility: hideWrist ? 0.1 : 0.9, presence: hideWrist ? 0.1 : 0.9 };
+        if (index === 16)
+          return { ...point, x: 0.61, y: 0.48, visibility: hideWrist ? 0.1 : 0.9, presence: hideWrist ? 0.1 : 0.9 };
+        return point;
+      });
+      return { ...base, landmarks };
+    }, 2);
+    expect(readings.at(-1)!.form.armSwing01).toBe(0);
   });
 });
