@@ -5,15 +5,7 @@ import { KneeWalkDetector, walkSpeedFromCadence } from './detector/kneeWalk.ts';
 import { RunPipeline } from './pipeline.ts';
 import { watchCamera } from './vision/cameraFeed.ts';
 import { createPoseLandmarker } from './vision/createLandmarker.ts';
-import {
-  DEFAULT_APPEARANCE,
-  HAIR_COLORS,
-  HAIR_OPTIONS,
-  type Appearance,
-  type HairColor,
-  type HairStyle,
-  type SkinTone,
-} from './game/avatar.ts';
+import { CHARACTERS, DEFAULT_APPEARANCE, type Appearance } from './game/characters.ts';
 import { TrailScene, type RaceHud, type RunnerTelemetry } from './game/trailScene.ts';
 import { ArmsUp } from './game/gestures.ts';
 import { DEFAULT_WEIGHT_KG, SessionStats } from './game/session.ts';
@@ -60,11 +52,7 @@ const query = new URLSearchParams(location.search);
 /** `?trailPreview=1` or `?s=250`: look around the map from the real player camera, without a race. */
 const preview = query.has('trailPreview') || query.has('s') || query.has('validate');
 const appearanceForm = optionalElement<HTMLFieldSetElement>('appearance-form');
-const bodySelect = optionalElement<HTMLSelectElement>('body-choice');
-const skinSelect = optionalElement<HTMLSelectElement>('skin-choice');
-const hairSelect = optionalElement<HTMLSelectElement>('hair-choice');
-const beardToggle = optionalElement<HTMLInputElement>('beard-toggle');
-const glassesToggle = optionalElement<HTMLInputElement>('glasses-toggle');
+const characterSelect = optionalElement<HTMLSelectElement>('character-choice');
 
 const pipeline = new RunPipeline();
 const kneeWalk = new KneeWalkDetector();
@@ -98,42 +86,16 @@ let telemetry = NO_PLAYER;
 let coastSpeedMps = 0;
 const GAME_DECEL_TAU_S = 1.8;
 
-const colorButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-hair-color]')];
-const skinButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-skin]')];
 const laneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-lane]')];
 
 function buildChoices(): void {
-  if (hairSelect) {
-    hairSelect.innerHTML = HAIR_OPTIONS.map((option) => `<option value="${option.id}">${option.label}</option>`).join('');
-    hairSelect.value = DEFAULT_APPEARANCE.hair;
-  }
-  skinButtons.forEach((button) => {
-    const tone = button.dataset.skin;
-    button.setAttribute('aria-pressed', String(tone === DEFAULT_APPEARANCE.skin));
-  });
-  colorButtons.forEach((button) => {
-    const color = button.dataset.hairColor;
-    const option = HAIR_COLORS.find((item) => item.id === color);
-    if (option) button.style.setProperty('--swatch', option.swatch);
-    button.setAttribute('aria-pressed', String(color === DEFAULT_APPEARANCE.hairColor));
-  });
+  if (!characterSelect) return;
+  characterSelect.innerHTML = CHARACTERS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('');
+  characterSelect.value = DEFAULT_APPEARANCE.character;
 }
 
 function readAppearance(): Appearance {
-  const hairColor = colorButtons.find((button) => button.getAttribute('aria-pressed') === 'true')?.dataset.hairColor;
-  return {
-    body: bodySelect?.value === 'female' ? 'female' : DEFAULT_APPEARANCE.body,
-    skin: skinSelect ? (skinSelect.value === 'light' ? 'light' : 'dark') : DEFAULT_APPEARANCE.skin,
-    hair:
-      hairSelect && HAIR_OPTIONS.some((option) => option.id === hairSelect.value)
-        ? (hairSelect.value as HairStyle)
-        : DEFAULT_APPEARANCE.hair,
-    hairColor: HAIR_COLORS.some((option) => option.id === hairColor)
-      ? (hairColor as HairColor)
-      : DEFAULT_APPEARANCE.hairColor,
-    beard: beardToggle?.checked ?? DEFAULT_APPEARANCE.beard,
-    glasses: glassesToggle?.checked ?? DEFAULT_APPEARANCE.glasses,
-  };
+  return { character: CHARACTERS.find(({ id }) => id === characterSelect?.value)?.id ?? DEFAULT_APPEARANCE.character };
 }
 
 function updateAppearance(): void {
@@ -184,7 +146,10 @@ function handleSnapshot(now: number): void {
     frameHeight: video.videoHeight,
   };
   const run = pipeline.update(snapshot);
-  const walkReading = kneeWalk.update(snapshot.landmarks, now);
+  const trackingAccepted = run.controls.trackingState === 'tracked' || run.controls.trackingState === 'degraded';
+  const walkReading = trackingAccepted
+    ? kneeWalk.update(snapshot.landmarks, now, snapshot.frameWidth, snapshot.frameHeight)
+    : { walking: false, cadenceSpm: 0 };
   const walkSpm = walkReading.walking
     ? walkReading.cadenceSpm
     : run.locomotion.gait === 'walk'
@@ -277,25 +242,7 @@ cameraButton?.addEventListener('click', () => {
   else void startCamera();
 });
 
-for (const input of [bodySelect, skinSelect, hairSelect, beardToggle, glassesToggle])
-  input?.addEventListener('change', updateAppearance);
-
-colorButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    colorButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
-    updateAppearance();
-  });
-});
-
-skinButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    const tone = button.dataset.skin;
-    if (tone !== 'dark' && tone !== 'light') return;
-    if (skinSelect) skinSelect.value = tone as SkinTone;
-    skinButtons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
-    updateAppearance();
-  });
-});
+characterSelect?.addEventListener('change', updateAppearance);
 
 laneButtons.forEach((button) => {
   button.addEventListener('click', () => {
@@ -570,7 +517,7 @@ async function startGame(): Promise<void> {
   buildChoices();
   if (cameraButton) cameraButton.disabled = true;
   if (appearanceForm) appearanceForm.disabled = true;
-  if (assetStatus) assetStatus.textContent = 'Carregando personagens e corrida Standard…';
+  if (assetStatus) assetStatus.textContent = 'Carregando personagens e cenário…';
   try {
     stage = new TrailScene(canvas, (loaded, total) => {
       if (assetStatus) assetStatus.textContent = `Carregando assets ${loaded}/${total}…`;
@@ -579,7 +526,7 @@ async function startGame(): Promise<void> {
     stage.setAppearance(readAppearance());
     if (appearanceForm) appearanceForm.disabled = false;
     if (cameraButton) cameraButton.disabled = false;
-    if (assetStatus) assetStatus.textContent = 'Standard gratuito · 2 corpos · 5 cabelos · barba · 5 animações';
+    if (assetStatus) assetStatus.textContent = `${CHARACTERS.length} personagens Kenney Mini`;
     if (cameraStatus) cameraStatus.textContent = 'Ligue a câmera para jogar ou segure Espaço para pré-visualizar';
     if (endButton) endButton.disabled = false;
     if (joinButton) joinButton.disabled = false;
@@ -593,7 +540,7 @@ async function startGame(): Promise<void> {
     if (query.has('validate')) void validateRuntime(stage);
   } catch (error) {
     if (assetStatus) assetStatus.textContent = `Falha ao carregar os assets: ${error instanceof Error ? error.message : error}`;
-    if (cameraStatus) cameraStatus.textContent = 'Confira os arquivos em public/assets/quaternius e recarregue a página.';
+    if (cameraStatus) cameraStatus.textContent = 'Confira os arquivos em public/assets/kenney e recarregue a página.';
     if (cameraButton) cameraButton.disabled = true;
   }
 }

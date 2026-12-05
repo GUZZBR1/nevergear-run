@@ -57,6 +57,12 @@
       }
       #camera-button:hover:not(:disabled) { background: #28644a; }
       #camera-button:disabled { opacity: 0.6; cursor: progress; }
+      .camera-caption {
+        padding: 6px 8px;
+        color: #e2ead8;
+        font: 700 9px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+        letter-spacing: 0.04em;
+      }
     </style>
   </head>
   <body>
@@ -64,6 +70,7 @@
     <div class="camera-card">
       <video id="camera-video" playsinline muted aria-label="Prévia espelhada da câmera"></video>
       <button id="camera-button" type="button" disabled>Ligar câmera</button>
+      <div id="camera-status" class="camera-caption" role="status" aria-live="polite">Carregando…</div>
     </div>
     <script type="module" src="/src/game.ts"></script>
   </body>

@@ -36,16 +36,15 @@ de `@mediapipe/tasks-vision` para `public/mediapipe/wasm/` e valida os modelos e
 ## Trilha 3D (`/game.html`)
 
 Volta fechada de 1300 m em escala real: praça, ponte vermelha, mata, túnel, mirante e descida
-costeira. Levantar os dois braços faz o avatar dançar; ao cruzar a volta (ou em "Encerrar
+costeira. Levantar os dois braços faz o avatar comemorar; ao cruzar a volta (ou em "Encerrar
 corrida") aparece o resumo, separando o medido do estimado.
 
 - `?s=250` ou `?trailPreview=1`: inspeciona o mapa na câmera do jogador (1–6 zonas, `[` `]` 20 m).
 - `?validate=1`: relatório PASS/FAIL completo no navegador, com draw calls e FPS.
 - `npm run validate`: os critérios geométricos, sem navegador.
-- `node scripts/trim-animations.mjs`: regera o GLB com só os 5 clipes usados.
 
 **Sala:** "Entrar na sala" usa um relay no próprio `npm run dev` / `vite preview` (sala única,
-nada é guardado). Cada um envia posição, velocidade, avatar e dança a 15 Hz. O relay só aceita
+nada é guardado). Cada um envia posição, velocidade, avatar e comemoração a 15 Hz. O relay só aceita
 conexões com Host `localhost`, `127.0.0.1` ou `[::1]` (contra DNS rebinding), então outras máquinas
 da rede não entram na sala; `npm run dev` só escuta em `localhost`. Não há largada sincronizada nem
 hospedagem de produção do relay: a ordem de chegada entre jogadores é a ordem em que cada chegada
@@ -85,3 +84,6 @@ de uma corrida percebida pelos joelhos e marcha com a cabeça aparecendo de form
 `src/pipeline.ts` é o trecho de locomoção do `ActionPipeline` de lá.
 Os modelos em `public/mediapipe/models/` são do MediaPipe (Google, Apache-2.0 — cópia da licença
 em [`public/mediapipe/models/LICENSE-APACHE-2.0`](public/mediapipe/models/LICENSE-APACHE-2.0)).
+
+Personagens e cenário da trilha são da [Kenney](https://kenney.nl) (CC0); origens em
+[`public/assets/kenney/`](public/assets/kenney/).

@@ -16,14 +16,33 @@ export const TREE_MIN_GROUND = 1.2;
 export const TREE_HEIGHT = 5;
 
 export const ZONES = [
-  { id: 'plaza', name: 'Largada · Praça', from: 0, to: 180 },
-  { id: 'bridge', name: 'Ponte Vermelha', from: 180, to: 380 },
-  { id: 'forest', name: 'Mata Fechada', from: 380, to: 680 },
-  { id: 'tunnel', name: 'Túnel', from: 680, to: 820 },
-  { id: 'lookout', name: 'Mirante das Turbinas', from: 820, to: 1100 },
-  { id: 'coast', name: 'Descida Costeira', from: 1100, to: TRAIL_LENGTH },
+  { id: 'village', name: 'Vila Costeira & Praça', from: 0, to: 180 },
+  { id: 'bridge', name: 'Ponte Vermelha sobre a Baía', from: 180, to: 380 },
+  { id: 'forest', name: 'Mata & Cachoeira', from: 380, to: 680 },
+  { id: 'tunnel', name: 'Túnel na Rocha', from: 680, to: 820 },
+  { id: 'cliffs', name: 'Mirante das Falésias & Turbinas', from: 820, to: 1100 },
+  { id: 'coast', name: 'Descida do Píer & Orla', from: 1100, to: TRAIL_LENGTH },
 ] as const;
 export type ZoneId = (typeof ZONES)[number]['id'];
+
+export interface Landmark {
+  id: string;
+  name: string;
+  s: number;
+  side: number;
+}
+
+export const LANDMARKS: readonly Landmark[] = [
+  { id: 'finish-gate', name: 'Pórtico da Vila', s: 0, side: 0 },
+  { id: 'village-square', name: 'Praça Costeira', s: 70, side: -12 },
+  { id: 'red-bridge', name: 'Ponte da Baía', s: 270, side: 0 },
+  { id: 'waterfall', name: 'Cachoeira da Mata', s: 525, side: -21 },
+  { id: 'tunnel-entrance', name: 'Entrada do Túnel', s: 680, side: 0 },
+  { id: 'tunnel-exit', name: 'Saída do Túnel', s: 820, side: 0 },
+  { id: 'cliff-lookout', name: 'Mirante das Falésias', s: 955, side: 11 },
+  { id: 'lighthouse', name: 'Farol da Ponta', s: 1050, side: 72 },
+  { id: 'pier', name: 'Píer da Orla', s: 1170, side: -12 },
+];
 
 export const zoneAt = (s: number) => {
   const at = wrap(s, TRAIL_LENGTH);
@@ -39,44 +58,35 @@ export interface TrailSample {
   zone: ZoneId;
 }
 
-/** Road height at some distances along the lap; straight in between, then rounded off. */
-const HEIGHTS: ReadonlyArray<readonly [number, number]> = [
-  [0, 3], [140, 3], [230, 8], [350, 8], [430, 7], [520, 12], [640, 13], [700, 14],
-  [820, 15], [960, 25], [1090, 21], [1230, 9], [1300, 3],
+/** Deliberate Wuhu-like loop around the island's central volcanic ridge. */
+const ROUTE_POINTS: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 3, -190], [50, 3, -188], [100, 4, -176], [145, 6, -152], [180, 8, -118],
+  [205, 8, -75], [211, 8, -25], [198, 8, 25], [174, 7.5, 72], [140, 7.5, 112],
+  [96, 9, 143], [45, 12, 162], [-10, 15, 166], [-62, 17, 154], [-110, 18, 130],
+  [-148, 18.5, 95], [-173, 19, 50], [-185, 19, 0], [-178, 19, -52], [-156, 17, -96],
+  [-123, 13, -132], [-82, 8.5, -158], [-38, 4, -177],
 ];
-const ROUNDING_M = 30;
-
-function rawHeight(s: number): number {
-  const at = wrap(s, TRAIL_LENGTH);
-  const i = Math.max(1, HEIGHTS.findIndex(([d]) => d >= at));
-  const [a, ya] = HEIGHTS[i - 1]!;
-  const [b, yb] = HEIGHTS[i]!;
-  return ya + ((yb - ya) * (at - a)) / (b - a);
-}
-
-function profileHeight(s: number): number {
-  let sum = 0;
-  for (let k = -10; k <= 10; k += 1) sum += rawHeight(s + (k / 20) * ROUNDING_M);
-  return sum / 21;
-}
 
 function makeCurve(): CatmullRomCurve3 {
-  const plan = (theta: number) => {
-    const r = 200 * (1 + 0.11 * Math.sin(3 * theta + 0.6) + 0.055 * Math.cos(5 * theta));
-    return new Vector3(Math.cos(theta) * r, 0, Math.sin(theta) * r);
-  };
-  const shape = new CatmullRomCurve3(Array.from({ length: 72 }, (_, i) => plan((i / 72) * Math.PI * 2)), true, 'centripetal');
-  shape.arcLengthDivisions = 4000;
-  const points = Array.from({ length: 72 }, (_, i) => shape.getPointAt(i / 72));
-  const curve = new CatmullRomCurve3(points, true, 'centripetal');
-  curve.arcLengthDivisions = 4000;
-  // Heights add length, so the plan is rescaled until the 3D lap measures exactly TRAIL_LENGTH.
-  for (let pass = 0; pass < 4; pass += 1) {
-    const scale = TRAIL_LENGTH / curve.getLength();
-    points.forEach((p, i) => p.set(p.x * scale, profileHeight((i / 72) * TRAIL_LENGTH), p.z * scale));
+  const build = (scale: number) => {
+    const curve = new CatmullRomCurve3(
+      ROUTE_POINTS.map(([x, y, z]) => new Vector3(x * scale, y, z * scale)),
+      true,
+      'centripetal',
+    );
+    curve.arcLengthDivisions = 8192;
     curve.updateArcLengths();
+    return curve;
+  };
+  // Scale only the plan view. The hand-shaped elevation profile stays gentle and readable.
+  let low = 0.5;
+  let high = 2;
+  for (let i = 0; i < 28; i += 1) {
+    const middle = (low + high) / 2;
+    if (build(middle).getLength() < TRAIL_LENGTH) low = middle;
+    else high = middle;
   }
-  return curve;
+  return build((low + high) / 2);
 }
 
 const WORLD_UP = new Vector3(0, 1, 0);
@@ -215,7 +225,10 @@ export class TrailMap {
     });
     const inside = this.inside(x, z);
     const hills = Math.sin(x * 0.031 + 1.7) * Math.cos(z * 0.027) + 0.5 * Math.sin((x + z) * 0.071);
-    const natural = inside ? 9 + hills * 6 : 3.5 + hills * 2.2;
+    const radius = Math.hypot(x, z - 6);
+    const volcano = 76 * Math.exp(-(radius * radius) / (2 * 68 * 68));
+    const craterRim = 9 * Math.exp(-((radius - 46) ** 2) / (2 * 8 * 8));
+    const natural = inside ? 7 + hills * 2 + volcano + craterRim : 3.5 + hills * 2.2;
     let y = natural;
     if (nearest) {
       const road = nearest.pos.y - UNDER_ROAD;
@@ -256,7 +269,7 @@ export class TrailMap {
     const taken = new Set<string>();
     /** Trees per zone, and how far from the road centre they may stand. */
     const density: Record<ZoneId, readonly [number, number]> = {
-      plaza: [30, 30], bridge: [12, 40], forest: [430, 26], tunnel: [50, 38], lookout: [60, 45], coast: [70, 38],
+      village: [35, 30], bridge: [12, 40], forest: [430, 26], tunnel: [50, 38], cliffs: [60, 45], coast: [70, 38],
     };
     for (const zone of ZONES) {
       const [wanted, spread] = density[zone.id];
