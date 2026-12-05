@@ -66,7 +66,16 @@ export class RunPipeline {
         jumped,
       );
       if (jumped) this.continuousSpeed.discardSince(now - JUMP_ASCENT_LOOKBACK_MS);
-      const continuous = this.continuousSpeed.update(sample, now, { suspend: cadenceSuspended });
+      // The HUD prints locomotion cadence beside continuous speed: the speed estimate must
+      // support every gait the cadence admits, so strides/knees/sway corroborate — or supply —
+      // the cadence when shoulder bounce is light or absent.
+      const continuous = this.continuousSpeed.update(sample, now, {
+        suspend: cadenceSuspended,
+        corroborated:
+          reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0
+            ? { cadenceSpm: reading.cadenceSpm, confidence01: reading.cadenceConfidence01 }
+            : undefined,
+      });
       this.coast =
         cadence.speed01 > 0
           ? { speed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, measuredAt: now }

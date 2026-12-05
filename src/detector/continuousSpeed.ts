@@ -33,6 +33,13 @@ const DISPLACEMENT_GATE_START = 0.0025;
  */
 const DISPLACEMENT_GATE_FULL = 0.0045;
 /**
+ * Independent cadence evidence (strides, alternating knees, weight transfer) corroborates a
+ * shoulder measurement when the two cadences agree within this ratio. Shoulder bounce reads one
+ * rise per step and locomotion reads steps/min too, so a genuine agreement sits near 1; a 2x
+ * stride/step harmonic or plain disagreement stays on the displacement guard alone.
+ */
+const CORROBORATION_MAX_RATIO = 1.35;
+/**
  * Virtual step length (m/step) as a function of step frequency alone, piecewise-linear in Hz.
  * Overground, step length grows with speed (≈0.75 m at a 100 spm brisk walk, ≈1.3 m at 180 spm,
  * ≈1.75 m at 240 spm), so speed = frequency × stepLength is superlinear in cadence — the
@@ -149,6 +156,16 @@ export interface VirtualSpeedInput {
 }
 
 /**
+ * A cadence measured by another channel (strides, alternating knees, weight transfer), in
+ * steps/min with its own quality score. It corroborates a matching shoulder measurement — or
+ * stands in for one when the shoulders show no bounce at all (a sway walk, a knee-only run).
+ */
+export interface CorroboratedCadence {
+  cadenceSpm: number;
+  confidence01: number;
+}
+
+/**
  * The velocity identity: speed = confidence × frequency × stepLength, where stepLength is the
  * cadence-only length scaled by a bounded effort factor. Effort is read from coherent vertical
  * *velocity* (ω·A), not displacement: two runners with the same bounce height but different
@@ -169,10 +186,14 @@ export function virtualSpeedMps(input: VirtualSpeedInput): {
   const armEffort = smoothstep(EFFORT_ARM_EMPTY_SW, EFFORT_ARM_FULL_SW, Math.max(0, input.armAmplitudeRmsSw));
   const effort01 = clamp01(0.7 * verticalEffort + 0.3 * armEffort);
   const uncappedStepM = baseStepLengthM(input.frequencyHz) * (EFFORT_FACTOR_MIN + EFFORT_FACTOR_SPAN * effort01);
-  // Cap through the step length (not the speed) so speed = confidence × frequency × stepLength always holds.
-  const stepLengthM =
-    input.frequencyHz > 0 ? Math.min(uncappedStepM, MAX_VIRTUAL_SPEED_MPS / input.frequencyHz) : 0;
-  const speedMps = clamp01(input.confidence01) * input.frequencyHz * stepLengthM;
+  const confidence01 = clamp01(input.confidence01);
+  // The ceiling bounds the reported speed, so the largest step that honors it is
+  // MAX / (confidence × frequency). Capping the unscaled step instead would shrink the top
+  // speed with confidence: at 60% confidence the estimate could never pass 6 m/s.
+  const stepCapM =
+    confidence01 > 0 ? MAX_VIRTUAL_SPEED_MPS / (confidence01 * input.frequencyHz) : Number.POSITIVE_INFINITY;
+  const stepLengthM = input.frequencyHz > 0 ? Math.min(uncappedStepM, stepCapM) : 0;
+  const speedMps = confidence01 * input.frequencyHz * stepLengthM;
   return { speedMps, stepLengthM, effort01 };
 }
 
@@ -351,7 +372,7 @@ export class ContinuousSpeedEstimator {
   update(
     sample: TorsoVerticalSample | undefined,
     nowMs: number,
-    options: { suspend?: boolean } = {},
+    options: { suspend?: boolean; corroborated?: CorroboratedCadence } = {},
   ): ContinuousSpeedReading {
     if (sample && !options.suspend) this.ingest(sample, nowMs);
 
@@ -384,7 +405,7 @@ export class ContinuousSpeedEstimator {
     } else {
       this.suspendedEvidence = undefined;
       this.suspensionStartedAtMs = undefined;
-      const measured = this.measure(nowMs);
+      const measured = this.measure(nowMs, options.corroborated);
       if (measured.covered && measured.frequencyMeasured) this.lastRun = { evidence: measured, atMs: nowMs };
       if (this.jumpHold && (measured.covered || nowMs > this.jumpHold.untilMs)) this.jumpHold = undefined;
       evidence = this.jumpHold?.evidence ?? measured;
@@ -455,7 +476,7 @@ export class ContinuousSpeedEstimator {
     this.lastSampleAt = nowMs;
   }
 
-  private measure(nowMs: number): Measurement {
+  private measure(nowMs: number, corroborated?: CorroboratedCadence): Measurement {
     trim(this.verticalHistory, nowMs, HISTORY_MS);
     trim(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS);
     trim(this.armHistory, nowMs, HISTORY_MS);
@@ -478,24 +499,50 @@ export class ContinuousSpeedEstimator {
     const measuredFrequencyHz =
       sprint?.frequencyHz ?? (periodicity.periodic && periodicity.periodMs > 0 ? 1000 / periodicity.periodMs : 0);
     const memory = memoryForGap;
-    const frequencyHz = measuredFrequencyHz || memory?.frequencyHz || 0;
+    const shoulderFrequencyHz = measuredFrequencyHz || memory?.frequencyHz || 0;
+    // Gaits the shoulders cannot see (a flat-torso sway walk, a knee-only run) arrive through the
+    // corroborated cadence. When the shoulder channel does measure a frequency, only a cadence in
+    // the same band corroborates it.
+    const corroboratedHz =
+      corroborated && corroborated.cadenceSpm > 0 && corroborated.confidence01 > 0
+        ? corroborated.cadenceSpm / 60
+        : 0;
+    const cadenceCorroborated =
+      corroboratedHz > 0 &&
+      (shoulderFrequencyHz === 0 ||
+        Math.max(shoulderFrequencyHz, corroboratedHz) / Math.min(shoulderFrequencyHz, corroboratedHz) <=
+          CORROBORATION_MAX_RATIO);
+    const fitFrequencyHz = shoulderFrequencyHz || corroboratedHz;
+
+    const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
+    const harmonicWindowMs =
+      fitFrequencyHz > 0
+        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / fitFrequencyHz))
+        : MIN_HARMONIC_WINDOW_MS;
+    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, fitFrequencyHz);
+    const verticalAmplitudeRms = amplitudeRms ?? 0;
+    const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
+    // Independent stride/sway/knee evidence admits the motion the displacement gate cannot see —
+    // a light-bouncing runner keeps full confidence, and a flat-shouldered gait still reads as
+    // movement — while uncorroborated motion still faces the shoulder-amplitude guard. A silent
+    // shoulder channel only stands aside while it stays quiet on raw energy, not just on the
+    // fitted component: vertical motion it observed but could not lock to (repeated hops, jolts)
+    // is its own negative verdict, not an absent signal.
+    const verticalEnergyRms = rms(this.verticalHistory, nowMs, Math.min(harmonicWindowMs, 1000), true);
+    const corroboration =
+      cadenceCorroborated && (shoulderFrequencyHz > 0 || verticalEnergyRms < DISPLACEMENT_GATE_FULL);
     const periodicity01 = measuredFrequencyHz
       ? clamp01(sprint?.r2 ?? periodicity.regularity)
       : memory
         ? clamp01(memory.periodicity01)
-        : 0;
-
-    const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
-    const harmonicWindowMs =
-      frequencyHz > 0
-        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / frequencyHz))
-        : MIN_HARMONIC_WINDOW_MS;
-    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, frequencyHz);
-    const verticalAmplitudeRms = amplitudeRms ?? 0;
-    const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
+        : corroboration
+          ? (corroborated?.confidence01 ?? 0)
+          : 0;
+    const displacementGate = smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
     const gate =
       smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
-      smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
+      Math.max(displacementGate, corroboration ? (corroborated?.confidence01 ?? 0) : 0);
+    const frequencyHz = shoulderFrequencyHz || (corroboration ? corroboratedHz : 0);
     const coherentVerticalVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
     const { speedMps, stepLengthM, effort01 } = virtualSpeedMps({
       frequencyHz,
@@ -505,9 +552,12 @@ export class ContinuousSpeedEstimator {
     });
     const accelerationRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * coherentVerticalVelocityRms : 0;
 
+    // A corroboration-supplied cadence is still a real measurement: it seeds jump holds so a
+    // knee-only run keeps its speed through the flight, exactly like a shoulder-measured one.
+    const fromCorroboration = shoulderFrequencyHz === 0 && corroboration;
     return {
       frequencyHz,
-      frequencyMeasured: measuredFrequencyHz > 0,
+      frequencyMeasured: measuredFrequencyHz > 0 || fromCorroboration,
       periodicity01,
       verticalVelocityRms,
       coherentVerticalVelocityRms,
@@ -518,7 +568,7 @@ export class ContinuousSpeedEstimator {
       stepLengthM,
       effort01,
       confidence01: gate,
-      covered: amplitudeRms !== undefined,
+      covered: amplitudeRms !== undefined || fromCorroboration,
     };
   }
 

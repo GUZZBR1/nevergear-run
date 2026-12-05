@@ -98,6 +98,19 @@ describe('virtualSpeedMps', () => {
     expect(reading.speedMps).toBeCloseTo(reading.stepLengthM * 5.7, 9);
   });
 
+  it('caps the reported speed at 10 m/s, independent of confidence', () => {
+    // Capping the unscaled step length made the ceiling confidence-dependent: at 60% confidence
+    // the estimate could never exceed 6 m/s. The cap now binds the final product instead.
+    const input = { frequencyHz: 5, coherentVerticalVelocitySwPerS: 5, armAmplitudeRmsSw: 5 };
+    const full = virtualSpeedMps({ ...input, confidence01: 1 });
+    const partial = virtualSpeedMps({ ...input, confidence01: 0.6 });
+
+    expect(full.speedMps).toBe(10);
+    expect(partial.speedMps).toBeGreaterThan(6);
+    expect(partial.speedMps).toBeLessThanOrEqual(10);
+    expect(partial.speedMps).toBeCloseTo(0.6 * 5 * partial.stepLengthM, 9);
+  });
+
   it('reads zero without a measured cadence', () => {
     const reading = virtualSpeedMps({
       frequencyHz: 0,

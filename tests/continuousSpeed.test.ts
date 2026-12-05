@@ -29,6 +29,7 @@ function drive(
   estimator: ContinuousSpeedEstimator,
   seconds: number,
   frame: (timeS: number) => { frequencyHz?: number; verticalSw?: number; armSw?: number },
+  corroborated?: { cadenceSpm: number; confidence01: number },
 ) {
   let reading = estimator.update(undefined, 0);
   for (let ms = 0; ms <= seconds * 1000; ms += 33) {
@@ -37,7 +38,7 @@ function drive(
     const frequency = input.frequencyHz ?? 0;
     const verticalSw = (input.verticalSw ?? 0) * Math.sin(2 * Math.PI * frequency * timeS);
     const armSw = (input.armSw ?? 0) * Math.sin(2 * Math.PI * frequency * timeS);
-    reading = estimator.update(torsoSample(ms, verticalSw, armSw), ms);
+    reading = estimator.update(torsoSample(ms, verticalSw, armSw), ms, { corroborated });
   }
   return reading;
 }
@@ -418,6 +419,61 @@ describe('ContinuousSpeedEstimator', () => {
     expect(reading.stepLengthM).toBeGreaterThan(0.8);
     expect(reading.stepLengthM).toBeLessThan(1.3);
     expect(reading.speedMps).toBeCloseTo(reading.confidence01 * (reading.cadenceSpm / 60) * reading.stepLengthM, 6);
+  });
+
+  it('measures speed for a gait admitted only through corroborated cadence', () => {
+    // A knee-only run or a sway walk has no shoulder bounce at all: the locomotion analyzer's
+    // measurement stands in for the missing frequency instead of reading 0 m/s.
+    const reading = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({}),
+      { cadenceSpm: 150, confidence01: 0.8 },
+    );
+
+    expect(reading.cadenceSpm).toBeCloseTo(150, 0);
+    expect(reading.smoothedSpeedMps).toBeGreaterThan(1);
+    expect(reading.smoothedSpeedMps).toBeLessThan(3);
+  });
+
+  it('keeps a corroborated light-bounce sprint above a slower full-confidence run', () => {
+    // The displacement gate used to multiply into speed: 288 spm at ~0.06 confidence read ~0.5 m/s,
+    // below a 144 spm run at 2.5 m/s. Corroborated cadence now supplies the confidence, so light
+    // bounce only discounts speed through the bounded effort term.
+    const slow = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({ frequencyHz: 2.4, verticalSw: 0.02, armSw: 0.05 }),
+      { cadenceSpm: 144, confidence01: 0.8 },
+    );
+    const fast = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({ frequencyHz: 4.8, verticalSw: 0.003, armSw: 0.02 }),
+      { cadenceSpm: 288, confidence01: 0.8 },
+    );
+
+    expect(fast.cadenceSpm).toBeGreaterThan(slow.cadenceSpm * 1.8);
+    expect(fast.confidence01).toBeGreaterThan(0.5);
+    expect(fast.smoothedSpeedMps).toBeGreaterThan(slow.smoothedSpeedMps);
+  });
+
+  it('still gates motion on shoulder displacement when cadence evidence is absent or disagrees', () => {
+    const alone = drive(new ContinuousSpeedEstimator(), 6, () => ({
+      frequencyHz: 4.8,
+      verticalSw: 0.003,
+      armSw: 0.02,
+    }));
+    const disagreeing = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({ frequencyHz: 4.8, verticalSw: 0.003, armSw: 0.02 }),
+      { cadenceSpm: 100, confidence01: 0.9 },
+    );
+
+    expect(alone.confidence01).toBeLessThan(0.3);
+    expect(disagreeing.confidence01).toBeLessThan(0.3);
+    expect(disagreeing.smoothedSpeedMps).toBeLessThan(1);
   });
 
 });
