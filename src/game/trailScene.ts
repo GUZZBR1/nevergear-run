@@ -193,6 +193,7 @@ export class TrailScene {
 
   setRemote(id: number, state: RunnerState): void {
     let remote = this.remotes.get(id);
+    const isNew = !remote;
     if (!remote) {
       if (this.remotes.size >= MAX_REMOTES) return;
       remote = { state, receivedAt: 0, shownS: state.s, shownLane: state.laneOffset, avatar: -1, builtAt: -Infinity, position: new THREE.Vector3() };
@@ -201,6 +202,12 @@ export class TrailScene {
     remote.state = state;
     const now = performance.now();
     remote.receivedAt = now;
+    // Frames place the runner. Before the first one, and in a hidden tab, the voice needs the position now.
+    if (isNew || document.hidden) {
+      remote.shownS = state.s;
+      remote.shownLane = state.laneOffset;
+      this.map.place(remote.shownS, remote.shownLane, remote.position);
+    }
     if (!state.finished) this.finishOrders.delete(id);
     if (remote.avatar !== state.avatar && now - remote.builtAt >= REBUILD_EVERY_MS && this.scenery) {
       remote.builtAt = now;

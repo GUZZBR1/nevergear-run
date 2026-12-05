@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_PLAYERS, parseState, RELAY_PATH, type ServerMessage } from '../src/net/protocol.ts';
+import type { VoiceSignal } from '../src/voice/types.ts';
 
 /** Signalling messages carry session descriptions; nothing legitimate is bigger. */
 const MAX_BYTES = 16 * 1024;
@@ -23,20 +24,26 @@ interface UpgradeSource {
   on(event: 'upgrade', listener: (request: IncomingMessage, socket: Duplex, head: Buffer) => void): unknown;
 }
 
-const isText = (value: unknown, max: number) => typeof value === 'string' && value.length <= max;
+const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max;
 
-/** Rebuilds a signal from the few fields WebRTC needs, so nothing else (or nested) is forwarded. */
-function cleanSignal(value: unknown): object | undefined {
-  const { description, candidate } = (value ?? {}) as { description?: Record<string, unknown>; candidate?: Record<string, unknown> };
-  if (description && isText(description.type, 16) && isText(description.sdp, MAX_BYTES))
-    return { description: { type: description.type, sdp: description.sdp } };
-  if (!candidate || !isText(candidate.candidate, 2048)) return undefined;
-  const { sdpMid, sdpMLineIndex, usernameFragment } = candidate;
+/** Rebuilds a `VoiceSignal` from the few fields WebRTC needs, so nothing else (or nested) is forwarded. */
+export function cleanSignal(value: unknown): VoiceSignal | undefined {
+  const { connectionId, type, sdp, candidate } = (value ?? {}) as Record<string, unknown>;
+  if (!isText(connectionId, 64) || !connectionId) return undefined;
+  if (type === 'offer' || type === 'answer') return isText(sdp, MAX_BYTES) ? { connectionId, type, sdp } : undefined;
+  if (type !== 'ice-candidate' || typeof candidate !== 'object' || candidate === null) return undefined;
+  const { candidate: line, sdpMid, sdpMLineIndex, usernameFragment } = candidate as Record<string, unknown>;
+  if (!isText(line, 2048)) return undefined;
   return {
+    connectionId,
+    type,
     candidate: {
-      candidate: candidate.candidate,
+      candidate: line,
       sdpMid: isText(sdpMid, 64) ? sdpMid : null,
-      sdpMLineIndex: typeof sdpMLineIndex === 'number' ? sdpMLineIndex : null,
+      sdpMLineIndex:
+        typeof sdpMLineIndex === 'number' && Number.isInteger(sdpMLineIndex) && sdpMLineIndex >= 0 && sdpMLineIndex < 65536
+          ? sdpMLineIndex
+          : null,
       usernameFragment: isText(usernameFragment, 256) ? usernameFragment : null,
     },
   };
@@ -47,12 +54,18 @@ function isRelayPath(url = '/'): boolean {
   return url.split('?')[0] === RELAY_PATH;
 }
 
-/** Browsers always send Origin: refusing other sites keeps a stray web page out of the room. */
-function sameOrigin(request: IncomingMessage): boolean {
+/** The dev and preview servers listen on localhost; any other name could point here by DNS rebinding. */
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Browsers always send Origin: refusing other sites keeps a stray web page out of the room. The Host
+ * must also be local, or a site whose name was rebound to 127.0.0.1 would count as the same origin.
+ */
+export function sameOrigin(request: Pick<IncomingMessage, 'headers'>): boolean {
   const { origin, host } = request.headers;
-  if (!origin) return true;
   try {
-    return new URL(origin).host === host;
+    if (!host || !LOCAL_HOSTS.has(new URL(`http://${host}`).hostname)) return false;
+    return !origin || new URL(origin).host === host;
   } catch {
     return false;
   }

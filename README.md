@@ -28,25 +28,19 @@ corrida") aparece o resumo, separando o medido do estimado.
 - `node scripts/trim-animations.mjs`: regera o GLB com só os 5 clipes usados.
 
 **Sala:** "Entrar na sala" usa um relay no próprio `npm run dev` / `vite preview` (sala única,
-nada é guardado). Cada um envia posição, velocidade, avatar e dança a 15 Hz; a voz vai direto
-entre os navegadores (WebRTC, sem STUN/TURN), posicionada pela distância. Para outras máquinas
-é preciso servir em HTTPS (o navegador exige para câmera e microfone); `npm run dev` só escuta
-em `localhost`. Não há largada sincronizada nem hospedagem de produção do relay:
-a ordem de chegada entre jogadores é a ordem em que cada chegada alcança o relay. Os rivais só
-largam quando você começa a correr.
+nada é guardado). Cada um envia posição, velocidade, avatar e dança a 15 Hz. O relay só aceita
+conexões com Host `localhost`, `127.0.0.1` ou `[::1]` (contra DNS rebinding), então outras máquinas
+da rede não entram na sala; `npm run dev` só escuta em `localhost`. Não há largada sincronizada nem
+hospedagem de produção do relay: a ordem de chegada entre jogadores é a ordem em que cada chegada
+alcança o relay. Os rivais só largam quando você começa a correr.
 
-## Voz por proximidade
-
-Abra `http://localhost:5173` em duas abas, clique em **Ativar voz** nas duas e mova X/Z no painel
-de teste local. Use fones para evitar microfonia. O teste usa `BroadcastChannel` no lugar do
-servidor; o multiplayer precisa implementar `MultiplayerVoiceBridge` (`src/voice/types.ts`) e
-passar servidores STUN/TURN em `iceServers`. A conexão é direta entre os jogadores.
-
-A distância abafa os agudos e quem fala de costas soa mais baixo (controle **Orientação**). O jogo
-pode marcar obstáculos com `setPeerOcclusion(peerId, 0..1)`. O microfone passa por um passa-altas, pela
-supressão de ruído RNNoise (WASM em `AudioWorklet`; `noiseSuppression: false` desliga) e por um
-compressor; a saída passa por um limitador. Jogadores a mais de 22 m deixam de receber e de tocar
-áudio até voltarem a menos de 18 m (`cullMarginMeters`), sem fechar a conexão.
+**Voz por proximidade** (`src/voice/`): direto entre os navegadores (WebRTC, sem STUN/TURN). Na sala
+você só ouve; "Ligar microfone" pede o microfone e "Desligar microfone" ou sair da sala o libera. O
+relay só repassa sinais no formato de `VoiceSignal` (`src/voice/types.ts`) e a oferta de quem ainda
+não tem posição é ignorada. A voz sai da cabeça de cada corredor e o ouvido segue a câmera. A
+distância abafa os agudos. O microfone passa por um passa-altas, pela supressão de ruído RNNoise
+(WASM em `AudioWorklet`) e por um compressor; a saída passa por um limitador. Corredores a mais de 22 m deixam de receber e de tocar áudio até voltarem a menos de 18 m,
+sem fechar a conexão. Use fones para evitar microfonia.
 
 ## Como decide
 

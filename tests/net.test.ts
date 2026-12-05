@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { attachRelay, deliver, MAX_BACKLOG } from '../server/relay.ts';
+import { attachRelay, cleanSignal, deliver, MAX_BACKLOG, sameOrigin } from '../server/relay.ts';
 import { HAIR_OPTIONS, type Appearance } from '../src/game/avatar.ts';
 import { encodeState, packAppearance, parseState, RELAY_PATH, unpackAppearance } from '../src/net/protocol.ts';
 
@@ -22,6 +22,52 @@ describe('wire format', () => {
     expect(parseState(JSON.parse(text))).toBeDefined();
     for (const bad of [null, {}, [1, 2, 3], [-1, 0, 0, 0, 0, 0], [0, 9, 0, 0, 0, 0], [0, 0, 99, 0, 0, 0], [0, 0, 0, 0, 1.5, 0], [0, 0, '1', 0, 0, 0], [0, 0, 0, 0, 0, 2]])
       expect(parseState(bad)).toBeUndefined();
+  });
+});
+
+describe('voice signals through the relay', () => {
+  it('rebuilds offers, answers and candidates with only their own fields', () => {
+    expect(cleanSignal({ connectionId: 'c', type: 'answer', sdp: 's', extra: { deep: 1 } })).toEqual({
+      connectionId: 'c',
+      type: 'answer',
+      sdp: 's',
+    });
+    expect(
+      cleanSignal({ connectionId: 'c', type: 'ice-candidate', sdp: 's', candidate: { candidate: 'x', sdpMLineIndex: 0, extra: 1 } }),
+    ).toEqual({
+      connectionId: 'c',
+      type: 'ice-candidate',
+      candidate: { candidate: 'x', sdpMid: null, sdpMLineIndex: 0, usernameFragment: null },
+    });
+    expect(
+      cleanSignal({ connectionId: 'c', type: 'ice-candidate', candidate: { candidate: '', sdpMid: 7, sdpMLineIndex: -1, usernameFragment: 'u' } }),
+    ).toEqual({
+      connectionId: 'c',
+      type: 'ice-candidate',
+      candidate: { candidate: '', sdpMid: null, sdpMLineIndex: null, usernameFragment: 'u' },
+    });
+  });
+
+  it('drops anything that is not a VoiceSignal or is too big', () => {
+    const long = (n: number) => 'x'.repeat(n);
+    for (const bad of [
+      null,
+      'offer',
+      [],
+      { type: 'offer', sdp: 's' },
+      { connectionId: '', type: 'offer', sdp: 's' },
+      { connectionId: 1, type: 'offer', sdp: 's' },
+      { connectionId: long(65), type: 'offer', sdp: 's' },
+      { connectionId: 'c', type: 'bye', sdp: 's' },
+      { connectionId: 'c', type: 'offer' },
+      { connectionId: 'c', type: 'offer', sdp: { s: 1 } },
+      { connectionId: 'c', type: 'answer', sdp: long(16 * 1024 + 1) },
+      { connectionId: 'c', type: 'ice-candidate' },
+      { connectionId: 'c', type: 'ice-candidate', candidate: 'x' },
+      { connectionId: 'c', type: 'ice-candidate', candidate: { candidate: long(2049) } },
+      { connectionId: 'c', description: { type: 'offer', sdp: 's' } },
+    ])
+      expect(cleanSignal(bad)).toBeUndefined();
   });
 });
 
@@ -58,12 +104,9 @@ describe('relay', () => {
     b.socket.send('not json');
     const deep = `{"to":${first.id},"signal":{"a":${'['.repeat(5000)}${']'.repeat(5000)}}}`;
     b.socket.send(deep);
-    b.socket.send(JSON.stringify({ to: first.id, signal: { candidate: { candidate: 'x', extra: 1 } } }));
-    expect(await a.next()).toEqual({
-      t: 'signal',
-      from: second.id,
-      signal: { candidate: { candidate: 'x', sdpMid: null, sdpMLineIndex: null, usernameFragment: null } },
-    });
+    b.socket.send(JSON.stringify({ to: first.id, signal: { connectionId: 'c', type: 'offer' } }));
+    b.socket.send(JSON.stringify({ to: first.id, signal: { connectionId: 'c', type: 'offer', sdp: 'v=0', extra: 1 } }));
+    expect(await a.next()).toEqual({ t: 'signal', from: second.id, signal: { connectionId: 'c', type: 'offer', sdp: 'v=0' } });
     b.socket.close();
     expect(await a.next()).toEqual({ t: 'leave', id: second.id });
     a.socket.close();
@@ -89,6 +132,21 @@ describe('relay', () => {
   it('refuses a page from another site', async () => {
     const { socket } = connect('http://elsewhere.example');
     await new Promise((resolve) => socket.on('error', resolve));
+  });
+
+  it('refuses a Host that is not local, even with a matching Origin (DNS rebinding)', async () => {
+    const headers = (host?: string, origin?: string) => ({ headers: { host, origin } });
+    for (const host of ['localhost:5173', '127.0.0.1:5173', '[::1]:5173', 'localhost'])
+      expect(sameOrigin(headers(host, `http://${host}`))).toBe(true);
+    expect(sameOrigin(headers('localhost:5173'))).toBe(true);
+    for (const host of ['evil.example:5173', '192.168.0.2:5173', 'localhost.evil.example', 'localhost@evil.example', undefined])
+      expect(sameOrigin(headers(host, `http://${host}`))).toBe(false);
+    expect(sameOrigin(headers('localhost:5173', 'http://localhost:5174'))).toBe(false);
+    const { socket } = connect(undefined, url.replace('127.0.0.1', 'localhost'));
+    await new Promise((resolve) => socket.on('open', resolve));
+    socket.close();
+    const rebound = new WebSocket(url, { headers: { host: 'evil.example' }, origin: 'http://evil.example' });
+    await new Promise((resolve) => rebound.on('error', resolve));
   });
 
   it('gives the whole room one finish order, newcomers included', async () => {

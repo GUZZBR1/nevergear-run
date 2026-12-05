@@ -18,9 +18,6 @@
       a { color: #8cf; }
       #advice { color: #fa6; min-height: 1.4em; }
       button, select { font: inherit; padding: 6px 12px; }
-      #voice-test label { display: block; margin: 8px 0; }
-      #voice-test input { vertical-align: middle; width: 60%; }
-      #voice-peers { white-space: pre-line; }
     </style>
   </head>
   <body>
@@ -41,23 +38,7 @@
         <button id="record" disabled>Gravar</button>
       </p>
       <ul id="files"></ul>
-      <p>
-        <button id="voice-start">Ativar voz</button>
-        <button id="voice-mute" disabled aria-pressed="false">Mutar</button>
-        <span id="voice-status" role="status">Voz desligada</span>
-      </p>
-      <details id="voice-test">
-        <summary>Teste local de voz (duas abas deste navegador)</summary>
-        <label>X (esquerda/direita) <input id="voice-x" type="range" min="-25" max="25" step="0.5" value="0" />
-          <output id="voice-x-value">0 m</output></label>
-        <label>Z (frente/trás) <input id="voice-z" type="range" min="-25" max="25" step="0.5" value="0" />
-          <output id="voice-z-value">0 m</output></label>
-        <label>Orientação (0° olha para -Z; positivo vira à esquerda)
-          <input id="voice-yaw" type="range" min="-180" max="180" step="15" value="0" />
-          <output id="voice-yaw-value">0°</output></label>
-        <p id="voice-peers">Nenhuma outra aba com voz ativa.</p>
-      </details>
-      <p><small>O vídeo não sai do seu computador. A gravação salva só os pontos do corpo. Com a voz ativa, o áudio do microfone vai para os outros jogadores conectados.</small></p>
+      <p><small>O vídeo não sai do seu computador. A gravação salva só os pontos do corpo.</small></p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -25,6 +25,8 @@ export interface ProximityVoiceOptions {
   config?: Partial<ProximityConfig>;
   /** Without STUN/TURN servers only players on the same machine or network can connect. */
   iceServers?: RTCIceServer[];
+  /** Asks for the microphone on the first `resume()`. On unless set to false; `setMicrophone` changes it later. */
+  microphone?: boolean;
   /** RNNoise on the microphone. On unless set to false. */
   noiseSuppression?: boolean;
   /** Hysteresis around `maxDistance` for pausing the audio of far players. */
@@ -39,9 +41,6 @@ interface PeerSession {
   /** Remote candidates waiting for the remote description. */
   pending: RTCIceCandidateInit[];
   remoteReady: boolean;
-  /** Whether the peer has ever appeared in a position update. */
-  listed: boolean;
-  readonly openedAt: number;
   downSince: number | undefined;
   source?: MediaStreamAudioSourceNode;
   airFilter?: BiquadFilterNode;
@@ -77,7 +76,10 @@ export class ProximityVoice {
   private masterLimiter?: DynamicsCompressorNode;
   private context?: AudioContext;
   private stream?: MediaStream;
+  private opening?: MediaStream;
   private starting?: Promise<void>;
+  /** The latest microphone request; turning it on or off waits for it. */
+  private asking: Promise<void> = Promise.resolve();
   private muted = false;
   private disposed = false;
 
@@ -145,6 +147,29 @@ export class ProximityVoice {
     this.options.onChange?.();
   }
 
+  /** Turns the microphone on (from a user gesture) or off, releasing the device. Peers hear the change at once. */
+  setMicrophone(on: boolean): Promise<void> {
+    // One change at a time, so that two calls never open two microphones.
+    const switched = this.asking.then(() => this.switchMicrophone(on));
+    this.asking = switched.catch(() => {});
+    return switched;
+  }
+
+  private async switchMicrophone(on: boolean): Promise<void> {
+    if (this.disposed || on === (this.stream !== undefined)) return;
+    if (on) {
+      const resumed = Promise.resolve(this.context?.resume()).catch(() => {});
+      await this.openMicrophone(resumed);
+      return;
+    }
+    this.chain?.dispose();
+    this.chain = undefined;
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = undefined;
+    for (const session of this.peers.values()) this.send(session);
+    this.options.onChange?.();
+  }
+
   /**
    * How blocked the path to a player is, from 0 (clear) to 1 (behind a wall). Meant for the game's
    * raycast. Kept across reconnections and forgotten when the player leaves.
@@ -170,17 +195,23 @@ export class ProximityVoice {
     this.masterLimiter = undefined;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = undefined;
+    // A microphone still being processed is released now, not when its filters are ready.
+    this.opening?.getTracks().forEach((track) => track.stop());
     void this.context?.close().catch(() => {});
     this.options.onChange?.();
   }
 
   private async join(resumed: Promise<void>): Promise<void> {
-    // Listen from the start: an offer may arrive while the permission prompt is still open.
-    let ready!: () => void;
-    const microphoneDecided = new Promise<void>((resolve) => (ready = resolve));
+    // Listen from the start: the microphone joins the connections whenever it is granted.
     this.unsubscribe.push(
-      this.bridge.onSignal((peerId, signal) => void microphoneDecided.then(() => this.receive(peerId, signal))),
+      this.bridge.onSignal((peerId, signal) => void this.receive(peerId, signal)),
+      this.bridge.onPeersUpdate((update) => this.update(update)),
     );
+    await (this.options.microphone === false ? resumed : (this.asking = this.openMicrophone(resumed)));
+  }
+
+  /** Without a microphone (denied or missing) the player only listens. */
+  private async openMicrophone(resumed: Promise<void>): Promise<void> {
     let stream: MediaStream | undefined;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -201,7 +232,9 @@ export class ProximityVoice {
       stream?.getTracks().forEach((track) => track.stop());
       return;
     }
+    this.opening = stream;
     const chain = stream && (await this.processMicrophone(stream));
+    this.opening = undefined;
     if (this.disposed) {
       chain?.dispose();
       stream?.getTracks().forEach((track) => track.stop());
@@ -209,9 +242,8 @@ export class ProximityVoice {
     }
     this.stream = stream;
     this.chain = chain;
+    for (const session of this.peers.values()) this.send(session);
     this.setMuted(this.muted);
-    ready();
-    this.unsubscribe.push(this.bridge.onPeersUpdate((update) => this.update(update)));
   }
 
   /** Undefined means the voices have to go straight to the speakers. */
@@ -252,7 +284,6 @@ export class ProximityVoice {
     for (const [peerId, session] of this.peers) {
       const expired = session.downSince !== undefined && now - session.downSince >= RETRY_AFTER_MS;
       if (peers.has(peerId)) {
-        session.listed = true;
         if (expired) {
           this.drop(peerId);
           continue;
@@ -260,7 +291,7 @@ export class ProximityVoice {
         if (this.updateRange(peerId, session)) this.options.onChange?.();
         this.send(session);
         this.place(peerId, session);
-      } else if (session.listed || now - session.openedAt >= RETRY_AFTER_MS) {
+      } else {
         this.drop(peerId);
       }
     }
@@ -275,7 +306,7 @@ export class ProximityVoice {
     const session = this.open(peerId, crypto.randomUUID());
     const { connection, connectionId } = session;
     try {
-      if (!this.addMicrophone(session)) connection.addTransceiver('audio', { direction: 'recvonly' });
+      this.addSender(session, connection.addTransceiver('audio', { direction: 'sendrecv' }));
       await connection.setLocalDescription(await connection.createOffer());
       if (this.peers.get(peerId) !== session) return;
       this.bridge.sendSignal(peerId, { type: 'offer', connectionId, sdp: connection.localDescription!.sdp });
@@ -292,6 +323,8 @@ export class ProximityVoice {
     try {
       if (signal.type === 'offer') {
         if (offering || session?.connectionId === signal.connectionId) return;
+        // Nothing, the microphone least of all, goes to a player who is not known to be in range.
+        if (!this.localPose || !this.positions.has(peerId)) return;
         // A new attempt from the same player replaces the old one.
         this.drop(peerId);
         const early = this.early.get(peerId);
@@ -301,7 +334,7 @@ export class ProximityVoice {
         const { connection } = session;
         await this.describeRemote(connection, 'offer', signal.sdp);
         if (this.peers.get(peerId) !== session) return;
-        this.addMicrophone(session);
+        this.addSender(session, connection.getTransceivers()[0]!);
         await this.flushCandidates(session);
         await connection.setLocalDescription(await connection.createAnswer());
         if (this.peers.get(peerId) !== session) return;
@@ -359,14 +392,11 @@ export class ProximityVoice {
     return this.chain?.stream ?? this.stream;
   }
 
-  private addMicrophone(session: PeerSession): boolean {
-    const stream = this.outgoing;
-    const track = stream?.getAudioTracks()[0];
-    if (!track) return false;
-    session.sender = session.connection.addTrack(track, stream!);
-    session.sending = track;
+  /** Always sends and receives, so that the microphone can be switched later without renegotiating. */
+  private addSender(session: PeerSession, transceiver: RTCRtpTransceiver): void {
+    transceiver.direction = 'sendrecv';
+    session.sender = transceiver.sender;
     this.send(session);
-    return true;
   }
 
   /** Stops sending to a far player without renegotiating, and resumes when they come back. */
@@ -401,8 +431,6 @@ export class ProximityVoice {
       connection,
       pending: [],
       remoteReady: false,
-      listed: this.positions.has(peerId),
-      openedAt: Date.now(),
       downSince: Date.now(),
       audible: false,
       culled: false,

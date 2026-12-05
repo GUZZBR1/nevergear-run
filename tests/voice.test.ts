@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LocalBroadcastBridge } from '../src/voice/localBroadcastBridge.ts';
 import { MASTER_LIMITER, ProximityVoice, RETRY_AFTER_MS } from '../src/voice/proximityVoice.ts';
 import {
   MIC_COMPRESSOR,
@@ -166,21 +165,21 @@ class FakeConnection {
   signalingState = 'stable';
   localDescription: { sdp: string } | null = null;
   candidates: RTCIceCandidateInit[] = [];
-  tracks: unknown[] = [];
-  transceivers: unknown[] = [];
   onicecandidate: unknown = null;
   onconnectionstatechange: (() => void) | null = null;
   ontrack: ((event: unknown) => void) | null = null;
   private remote = false;
   constructor() { FakeConnection.all.push(this); }
   senders: { replaced: unknown[]; replaceTrack(track: unknown): Promise<void> }[] = [];
-  addTrack(track: unknown) {
-    this.tracks.push(track);
+  transceivers: { direction: string; sender: FakeConnection['senders'][number] }[] = [];
+  addTransceiver(_kind: string, { direction }: { direction: string }) {
     const sender = { replaced: [] as unknown[], async replaceTrack(next: unknown) { this.replaced.push(next); } };
     this.senders.push(sender);
-    return sender;
+    const transceiver = { direction, sender };
+    this.transceivers.push(transceiver);
+    return transceiver;
   }
-  addTransceiver(kind: string, init: unknown) { this.transceivers.push([kind, init]); }
+  getTransceivers() { return this.transceivers; }
   async createOffer() { return { type: 'offer', sdp: 'o' }; }
   async createAnswer() { return { type: 'answer', sdp: 'a' }; }
   async setLocalDescription(d: { type: string; sdp: string }) {
@@ -188,6 +187,7 @@ class FakeConnection {
     this.signalingState = d.type === 'offer' ? 'have-local-offer' : 'stable';
   }
   async setRemoteDescription(d: { type: string }) {
+    if (d.type === 'offer' && !this.transceivers.length) this.addTransceiver('audio', { direction: 'recvonly' });
     this.remote = true;
     this.signalingState = d.type === 'offer' ? 'have-remote-offer' : 'stable';
   }
@@ -343,6 +343,7 @@ describe('ProximityVoice', () => {
 
   it('queues candidates until the remote description, even ones that beat the offer', async () => {
     const { bridge } = await joined('b');
+    bridge.peers({ a: origin });
     bridge.signal!('a', { type: 'ice-candidate', connectionId: '1', candidate: { candidate: 'early' } });
     bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: 'o' });
     bridge.signal!('a', { type: 'ice-candidate', connectionId: '1', candidate: { candidate: 'during' } });
@@ -385,42 +386,48 @@ describe('ProximityVoice', () => {
     expect(sinks[0]).toMatchObject({ srcObject: null, removed: true });
   });
 
-  it('stays silent for a peer that signalled before it had a position', async () => {
-    const { bridge } = await joined('b');
+  it('ignores an offer from a player without a known position, so the microphone never reaches them', async () => {
+    const { bridge, voice } = await joined('b');
     bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: 'o' });
+    bridge.signal!('a', { type: 'ice-candidate', connectionId: '1', candidate: { candidate: 'c' } });
     await settle();
-    FakeConnection.all[0]!.ontrack!({ track, streams: [stream] });
-    expect(FakeContext.last.panners[0]!.connected).toBe(false);
+    expect([FakeConnection.all, bridge.sent, voice.peerCount]).toEqual([[], [], 0]);
     bridge.peers({ a: origin });
-    expect(FakeContext.last.panners[0]!.connected).toBe(true);
+    bridge.signal!('a', { type: 'offer', connectionId: '2', sdp: 'o' });
+    await settle();
+    expect(bridge.sent.map(([, s]) => s.type)).toEqual(['answer']);
   });
 
-  it('answers an offer that arrived while the microphone prompt was open', async () => {
+  it('answers while the microphone prompt is open and sends the microphone once granted', async () => {
     let grant!: (value: unknown) => void;
     getUserMedia.mockReturnValue(new Promise((resolve) => { grant = resolve; }));
     const bridge = new FakeBridge('b');
     const resuming = new ProximityVoice(bridge).resume();
+    bridge.peers({ a: origin });
     bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: 'o' });
-    await settle();
-    expect(FakeConnection.all).toEqual([]);
-    grant(stream);
-    await resuming;
     await settle();
     expect(bridge.sent.map(([, s]) => s.type)).toEqual(['answer']);
-    expect(FakeConnection.all[0]!.tracks).toEqual(sent());
+    const { replaced } = FakeConnection.all[0]!.senders[0]!;
+    expect(replaced).toEqual([null]);
+    grant(stream);
+    await resuming;
+    expect(replaced).toEqual([null, sent()[0]]);
   });
 
-  it('drops a connected peer that never gets a position', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { bridge, voice } = await joined('b');
-    bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: 'o' });
+  it('listens without asking for the microphone until it is turned on, and releases it when turned off', async () => {
+    const bridge = new FakeBridge('a');
+    const voice = new ProximityVoice(bridge, { microphone: false });
+    await voice.resume();
+    bridge.peers({ b: origin });
     await settle();
-    FakeConnection.all[0]!.become('connected');
-    bridge.peers({});
-    expect(voice.peerCount).toBe(1);
-    vi.advanceTimersByTime(RETRY_AFTER_MS);
-    bridge.peers({});
-    expect(voice.peerCount).toBe(0);
+    const { direction, sender } = FakeConnection.all[0]!.transceivers[0]!;
+    expect([getUserMedia.mock.calls, voice.microphone, direction, sender.replaced]).toEqual([[], 'off', 'sendrecv', [null]]);
+    await voice.setMicrophone(true);
+    expect([voice.microphone, sender.replaced]).toEqual(['on', [null, sent()[0]]]);
+    await voice.setMicrophone(false);
+    expect([voice.microphone, sender.replaced.at(-1)]).toEqual(['off', null]);
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(FakeConnection.all).toHaveLength(1);
   });
 
   it('replaces a connection that stays down and keeps a connected one', async () => {
@@ -438,6 +445,7 @@ describe('ProximityVoice', () => {
 
   it('lets a new offer from the same player replace the old connection', async () => {
     const { bridge, voice } = await joined('b');
+    bridge.peers({ a: origin });
     bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: 'o' });
     await settle();
     bridge.signal!('a', { type: 'offer', connectionId: '2', sdp: 'o' });
@@ -452,7 +460,7 @@ describe('ProximityVoice', () => {
     bridge.peers({ b: origin });
     await settle();
     expect(voice.microphone).toBe('off');
-    expect(FakeConnection.all[0]!.transceivers).toEqual([['audio', { direction: 'recvonly' }]]);
+    expect(FakeConnection.all[0]!.senders[0]!.replaced).toEqual([null]);
   });
 
   it('mutes the microphone track', async () => {
@@ -524,7 +532,7 @@ describe('ProximityVoice', () => {
     ]);
     expect([rnnoise.name, rnnoise.channelCount, rnnoise.options.processorOptions.maxChannels]).toEqual(['@sapphi-red/web-noise-suppressor/rnnoise', 1, 1]);
     expect(context.modules).toHaveLength(1);
-    expect(FakeConnection.all[0]!.tracks).toEqual(sent());
+    expect(FakeConnection.all[0]!.senders[0]!.replaced).toEqual(sent());
     expect(voice.microphoneProcessing).toBe('on');
     voice.setMuted(true);
     expect([track.enabled, sent()[0]!.enabled]).toEqual([false, false]);
@@ -614,6 +622,7 @@ describe('ProximityVoice', () => {
     const { bridge, voice, source, panner } = await hearing(at(5));
     const connection = FakeConnection.all[0]!;
     const { replaced } = connection.senders[0]!;
+    expect(replaced.splice(0)).toEqual(sent());
     voice.setMuted(true);
 
     bridge.peers({ b: at(21) });
@@ -648,7 +657,7 @@ describe('ProximityVoice', () => {
     await settle();
     sender.replaceTrack = working;
     bridge.peers({ b: at(30) });
-    expect(sender.replaced).toEqual([null]);
+    expect(sender.replaced).toEqual([sent()[0], null]);
     vi.restoreAllMocks();
   });
 
@@ -677,6 +686,7 @@ describe('ProximityVoice', () => {
       }
     });
     const { bridge } = await joined('b');
+    bridge.peers({ a: origin });
     bridge.signal!('a', { type: 'offer', connectionId: '1', sdp: offer });
     await settle();
     expect(seen).toEqual([preferOpusVoice(offer), offer]);
@@ -693,7 +703,7 @@ describe('ProximityVoice', () => {
     const { bridge, voice } = await joined('a');
     bridge.peers({ b: origin });
     await settle();
-    expect(FakeConnection.all[0]!.tracks).toEqual([track]);
+    expect(FakeConnection.all[0]!.senders[0]!.replaced).toEqual([track]);
     expect(voice.microphoneProcessing).toBe('raw');
     voice.dispose();
     vi.restoreAllMocks();
@@ -725,6 +735,27 @@ describe('ProximityVoice', () => {
     expect(track.stop).toHaveBeenCalledTimes(1);
     expect(bridge.update).toBeUndefined();
   });
+
+  it('opens one microphone for two requests at once', async () => {
+    const voice = new ProximityVoice(new FakeBridge('a'), { microphone: false });
+    await voice.resume();
+    await Promise.all([voice.setMicrophone(true), voice.setMicrophone(true)]);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a microphone still being processed as soon as it is disposed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    FakeWorkletNode.starts = false;
+    const voice = new ProximityVoice(new FakeBridge('a'));
+    const resuming = voice.resume();
+    while (!FakeContext.last.worklets.length) await settle();
+    voice.dispose();
+    expect(track.stop).toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    await resuming;
+    vi.restoreAllMocks();
+  });
 });
 
 describe('preferOpusVoice', () => {
@@ -737,30 +768,5 @@ describe('preferOpusVoice', () => {
       'a=rtpmap:96 opus/48000/2\r\na=fmtp:96 useinbandfec=1;maxaveragebitrate=64000\r\n',
     );
     expect(preferOpusVoice('a=rtpmap:0 PCMU/8000\r\n')).toBe('a=rtpmap:0 PCMU/8000\r\n');
-  });
-});
-
-describe('LocalBroadcastBridge', () => {
-  it('shares positions, addresses signals and announces leaving', async () => {
-    const name = `voice-test-${crypto.randomUUID()}`;
-    const a = new LocalBroadcastBridge(name, 'a');
-    const b = new LocalBroadcastBridge(name, 'b');
-    let seenByA: PeersUpdate | undefined;
-    const signals: string[] = [];
-    try {
-      a.onPeersUpdate((u) => { seenByA = u; });
-      b.onPeersUpdate(() => {});
-      b.setPose({ x: 5, y: 0, z: 0 });
-      await vi.waitFor(() => expect(seenByA!.peers.get('b')?.x).toBe(5));
-      a.onSignal((from) => signals.push(from));
-      b.sendSignal('someone-else', { type: 'offer', connectionId: '0', sdp: '' });
-      b.sendSignal('a', { type: 'offer', connectionId: '1', sdp: '' });
-      await vi.waitFor(() => expect(signals).toEqual(['b']));
-      b.close();
-      await vi.waitFor(() => expect(seenByA!.peers.size).toBe(0));
-    } finally {
-      a.close();
-      b.close();
-    }
   });
 });

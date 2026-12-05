@@ -1,4 +1,5 @@
 import type { PoseLandmarker } from '@mediapipe/tasks-vision';
+import { Vector3 } from 'three';
 import type { PoseSnapshot } from './detector/types.ts';
 import { RunPipeline } from './pipeline.ts';
 import { createPoseLandmarker } from './vision/createLandmarker.ts';
@@ -16,7 +17,9 @@ import { ArmsUp } from './game/gestures.ts';
 import { DEFAULT_WEIGHT_KG, SessionStats } from './game/session.ts';
 import { NetClient } from './net/client.ts';
 import { packAppearance, SEND_HZ } from './net/protocol.ts';
-import { VoiceChat } from './net/voice.ts';
+import { RelayVoiceBridge } from './net/voiceBridge.ts';
+import { ProximityVoice } from './voice/proximityVoice.ts';
+import type { PlayerPose3D } from './voice/types.ts';
 import { ZONES } from './trail/map.ts';
 import { formatReport, validateTrail } from './trail/validate.ts';
 
@@ -74,7 +77,8 @@ let ended = false;
 let finishedAt: number | undefined;
 let armsUp = false;
 let net: NetClient | undefined;
-let voice: VoiceChat | undefined;
+let voice: ProximityVoice | undefined;
+let voiceBridge: RelayVoiceBridge | undefined;
 const arms = new ArmsUp();
 let telemetry: RunnerTelemetry = {
   gait: 'still',
@@ -341,9 +345,11 @@ element<HTMLButtonElement>('restart-button').addEventListener('click', () => {
 function leaveRoom(): void {
   net?.close();
   stage?.leftRoom();
-  voice?.close();
+  voice?.dispose();
+  voiceBridge?.close();
   net = undefined;
   voice = undefined;
+  voiceBridge = undefined;
   joinButton.textContent = 'Entrar na sala';
   micButton.disabled = true;
   micButton.textContent = 'Ligar microfone';
@@ -355,23 +361,39 @@ function showPeers(): void {
   netStatus.textContent = `Na sala · ${count} ${count === 1 ? 'outro corredor' : 'outros corredores'}`;
 }
 
+const forward = new Vector3();
+
+/** The ears ride with the camera; yaw 0 faces -Z and grows to the left, as in three.js. */
+function listenerPose(): PlayerPose3D {
+  const { position } = stage!.camera;
+  const { x, z } = stage!.camera.getWorldDirection(forward);
+  return { x: position.x, y: position.y, z: position.z, yawRad: Math.atan2(-x, -z) };
+}
+
+/** A voice comes from the runner's head. */
+function voicePose(id: number): PlayerPose3D | undefined {
+  const at = stage?.remotePosition(id);
+  return at && { x: at.x, y: at.y + 1.6, z: at.z };
+}
+
 function joinRoom(): void {
-  // Created inside the click, which is what lets the browser start audio.
-  const chat = new VoiceChat((to, signal) => net?.sendSignal(to, signal));
-  voice = chat;
   netStatus.textContent = 'Conectando…';
   const client: NetClient = new NetClient({
-    join: (id, initiator) => {
-      chat.add(id, initiator);
+    join: () => {
       showPeers();
+      // A hidden tab sends no frames: without this a newcomer would never learn where this runner is.
+      net?.sendState(stage!.localState(packAppearance(readAppearance())));
     },
     leave: (id) => {
-      chat.remove(id);
       stage?.removeRemote(id);
       showPeers();
     },
-    state: (id, state) => stage?.setRemote(id, state),
-    signal: (from, signal) => chat.signal(from, signal),
+    state: (id, state) => {
+      stage?.setRemote(id, state);
+      // Browsers slow a hidden tab's timers to one a minute while it has no voice connection.
+      if (document.hidden) voiceBridge?.tick();
+    },
+    signal: (from, signal) => voiceBridge?.receive(from, signal),
     finish: (id, order) => stage?.setFinish(id, order),
     closed: () => {
       if (net !== client) return;
@@ -380,6 +402,10 @@ function joinRoom(): void {
     },
   });
   net = client;
+  voiceBridge = new RelayVoiceBridge(client, voicePose, listenerPose);
+  // Resumed inside the click, which is what lets the browser start audio. Only listens until the microphone is on.
+  voice = new ProximityVoice(voiceBridge, { microphone: false });
+  void voice.resume().catch((error) => console.warn('Voz:', error));
   joinButton.textContent = 'Sair da sala';
   micButton.disabled = false;
   showPeers();
@@ -392,13 +418,15 @@ joinButton.addEventListener('click', () => {
 });
 micButton.addEventListener('click', async () => {
   if (!voice) return;
-  try {
-    const chat = voice;
-    await chat.setMicrophone(!chat.speaking);
-    if (voice === chat) micButton.textContent = chat.speaking ? 'Desligar microfone' : 'Ligar microfone';
-  } catch (error) {
-    netStatus.textContent = `Microfone indisponível: ${error instanceof Error ? error.message : error}`;
-  }
+  const chat = voice;
+  const on = chat.microphone === 'off';
+  micButton.disabled = true;
+  await chat.setMicrophone(on);
+  if (voice !== chat) return;
+  micButton.disabled = false;
+  micButton.textContent = chat.microphone === 'off' ? 'Ligar microfone' : 'Desligar microfone';
+  if (on && chat.microphone === 'off') netStatus.textContent = 'Microfone indisponível.';
+  else showPeers();
 });
 
 function animate(now: number): void {
@@ -436,7 +464,7 @@ function animate(now: number): void {
     lastSend = now;
     net.sendState(stage.localState(packAppearance(readAppearance())));
   }
-  voice?.update(stage.camera, stage.remotePosition);
+  voiceBridge?.tick();
   showHud(hud, now);
 }
 

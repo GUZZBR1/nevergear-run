@@ -1,8 +1,7 @@
 import { decodeState, encodeState, parseState, RELAY_PATH, type RunnerState, type ServerMessage } from './protocol.ts';
 
 export interface NetEvents {
-  /** `initiator`: this side was the newcomer, so it makes the voice offer. */
-  join(id: number, initiator: boolean): void;
+  join(id: number): void;
   leave(id: number): void;
   state(id: number, state: RunnerState): void;
   signal(from: number, signal: unknown): void;
@@ -14,18 +13,22 @@ export interface NetEvents {
 export class NetClient {
   private readonly socket: WebSocket;
   private readonly peers = new Set<number>();
+  /** This player's number in the room, from the relay's welcome. */
+  id: number | undefined;
 
   constructor(events: NetEvents) {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     this.socket = new WebSocket(`${protocol}//${location.host}${RELAY_PATH}`);
-    const join = (id: number, initiator: boolean) => {
+    const join = (id: number) => {
       this.peers.add(id);
-      events.join(id, initiator);
+      events.join(id);
     };
     this.socket.addEventListener('message', (event) => {
       const message = JSON.parse(String(event.data)) as ServerMessage;
-      if (message.t === 'welcome') message.peers.forEach((id) => join(id, true));
-      else if (message.t === 'join') join(message.id, false);
+      if (message.t === 'welcome') {
+        this.id = message.id;
+        message.peers.forEach(join);
+      } else if (message.t === 'join') join(message.id);
       else if (message.t === 'leave') {
         this.peers.delete(message.id);
         events.leave(message.id);
@@ -45,6 +48,10 @@ export class NetClient {
 
   get peerCount(): number {
     return this.peers.size;
+  }
+
+  get peerIds(): Iterable<number> {
+    return this.peers;
   }
 
   sendState(state: RunnerState): void {
