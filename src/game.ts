@@ -188,7 +188,8 @@ function handleSnapshot(now: number): void {
   };
   drawCameraOverlay(snapshot.landmarks);
   const run = pipeline.update(snapshot);
-  const walkReading = kneeWalk.update(snapshot.landmarks, now, snapshot.worldLandmarks);
+  const aspect = snapshot.frameWidth > 0 && snapshot.frameHeight > 0 ? snapshot.frameHeight / snapshot.frameWidth : 1;
+  const walkReading = kneeWalk.update(snapshot.landmarks, now, snapshot.worldLandmarks, aspect);
   const walkSpm = walkReading.walking
     ? walkReading.cadenceSpm
     : run.locomotion.gait === 'walk'
@@ -240,6 +241,7 @@ function dropStaleReading(now: number): void {
 async function startCamera(): Promise<void> {
   cameraButton.disabled = true;
   if (cameraStatus) cameraStatus.textContent = 'Pedindo acesso à câmera…';
+  if (walkDebug) walkDebug.textContent = 'Pedindo câmera…';
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -262,6 +264,8 @@ async function startCamera(): Promise<void> {
       ended: () => {
         stopCamera();
         if (cameraStatus) cameraStatus.textContent = 'A câmera foi desconectada · ligue novamente para continuar';
+        if (walkDebug) walkDebug.textContent = 'Câmera desconectada · tente novamente';
+        cameraButton.textContent = 'Tentar câmera novamente';
       },
     });
     setStateLabel();
@@ -271,7 +275,13 @@ async function startCamera(): Promise<void> {
     video.srcObject = null;
     landmarker?.close();
     landmarker = undefined;
-    if (cameraStatus) cameraStatus.textContent = `Não foi possível ligar a câmera: ${error instanceof Error ? error.message : error}`;
+    const message = `Não foi possível ligar a câmera: ${error instanceof Error ? error.message : error}`;
+    if (cameraStatus) cameraStatus.textContent = message;
+    if (walkDebug) {
+      walkDebug.textContent = message;
+      walkDebug.title = message;
+    }
+    cameraButton.textContent = 'Tentar câmera novamente';
   } finally {
     cameraButton.disabled = false;
   }
@@ -293,7 +303,10 @@ function stopCamera(): void {
   telemetry = NO_PLAYER;
   cameraButton.textContent = 'Ligar câmera';
   if (cameraStatus) cameraStatus.textContent = 'Câmera desligada';
-  if (walkDebug) walkDebug.textContent = 'CÂMERA DESLIGADA';
+  if (walkDebug) {
+    walkDebug.textContent = 'CÂMERA DESLIGADA';
+    walkDebug.title = '';
+  }
   drawCameraOverlay([]);
   setStateLabel();
 }

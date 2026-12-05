@@ -118,11 +118,17 @@ export class KneeWalkDetector {
   private readonly armWidth = new AlternationChannel(ARM_THRESHOLD_SW);
   private readonly armHeight = new AlternationChannel(ARM_THRESHOLD_SW);
 
-  update(landmarks: readonly Point3[], nowMs: number, worldLandmarks: readonly Point3[] = []): KneeWalkReading {
+  update(
+    landmarks: readonly Point3[],
+    nowMs: number,
+    worldLandmarks: readonly Point3[] = [],
+    aspect = 1,
+  ): KneeWalkReading {
+    const scaleY = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
     const ls = landmarks[LEFT_SHOULDER];
     const rs = landmarks[RIGHT_SHOULDER];
-    const width = ls && rs ? Math.hypot(rs.x - ls.x, rs.y - ls.y) : 0;
-    const shouldersOk = Boolean(ls && rs) && width >= MIN_SHOULDER_WIDTH;
+    const width = ls && rs ? Math.hypot(rs.x - ls.x, (rs.y - ls.y) * scaleY) : 0;
+    const shouldersOk = visible(ls) && visible(rs) && width >= MIN_SHOULDER_WIDTH;
 
     const la = landmarks[LEFT_ANKLE];
     const ra = landmarks[RIGHT_ANKLE];
@@ -144,13 +150,13 @@ export class KneeWalkDetector {
     let armHeightDiff: number | undefined;
 
     if (shouldersOk && ls && rs) {
-      if (visiblePoints.ankles && la && ra) legDiff = (la.y - ra.y) / width;
-      else if (visiblePoints.knees && lk && rk) legDiff = (lk.y - rk.y) / width;
+      if (visiblePoints.ankles && la && ra) legDiff = ((la.y - ra.y) * scaleY) / width;
+      else if (visiblePoints.knees && lk && rk) legDiff = ((lk.y - rk.y) * scaleY) / width;
 
       if (visiblePoints.elbows && le && re) {
         // Upper-arm (shoulder -> elbow) asymmetry in width (x) and vertical projection (y).
         armWidthDiff = (le.x - ls.x + (re.x - rs.x)) / width;
-        armHeightDiff = (le.y - ls.y - (re.y - rs.y)) / width;
+        armHeightDiff = ((le.y - ls.y - (re.y - rs.y)) * scaleY) / width;
 
         const wls = worldLandmarks[LEFT_SHOULDER];
         const wrs = worldLandmarks[RIGHT_SHOULDER];

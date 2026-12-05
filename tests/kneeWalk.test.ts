@@ -126,4 +126,63 @@ describe('KneeWalkDetector', () => {
     expect(last.walking).toBe(true);
     expect(last.channel).toBe('arm-depth');
   });
+
+  it('does not trigger walking when shoulders have low confidence (< 0.4) even if legs and elbows oscillate', () => {
+    const detector = new KneeWalkDetector();
+    for (let t = 0; t <= 2400; t += 33) {
+      const lift = 0.04 * Math.sin((2 * Math.PI * t) / 1200);
+      const landmarks = pose(0.85 - lift, 0.85 + lift, 0.9);
+      landmarks[11] = { x: 0.4, y: 0.3, z: 0, visibility: 0.35 };
+      landmarks[12] = { x: 0.6, y: 0.3, z: 0, visibility: 0.35 };
+      landmarks[13] = { x: 0.36 + lift, y: 0.45 - lift, z: 0, visibility: 0.9 };
+      landmarks[14] = { x: 0.64 + lift, y: 0.45 + lift, z: 0, visibility: 0.9 };
+      const reading = detector.update(landmarks, t);
+      expect(reading.walking).toBe(false);
+      expect(reading.visiblePoints.shoulders).toBe(false);
+    }
+  });
+
+  it('scales vertical ankle and arm-height differences by aspect ratio (9/16 vs 1)', () => {
+    // At width = 0.2 and LEG_THRESHOLD_SW = 0.05, a vertical amplitude of 0.014 yields
+    // diff = 2 * 0.014 / 0.2 = 0.14 (>= 0.05) at aspect = 1,
+    // but diff = 2 * 0.014 * (9 / 16) / 0.2 = 0.07875 -> let's pick 0.007 amplitude:
+    // At aspect = 1: diff = 2 * 0.007 / 0.2 = 0.07 >= 0.05 (triggers walking).
+    // At aspect = 9/16: diff = 2 * 0.007 * (9/16) / 0.2 = 0.039375 < 0.05 (stays idle).
+    const squareDetector = new KneeWalkDetector();
+    const wideDetector = new KneeWalkDetector();
+    let squareLast = { walking: false, channel: 'none' };
+    let wideLast = { walking: false, channel: 'none' };
+
+    for (let t = 0; t <= 2400; t += 33) {
+      const lift = 0.007 * Math.sin((2 * Math.PI * t) / 1200);
+      const landmarks = pose(0.85 - lift, 0.85 + lift);
+      squareLast = squareDetector.update(landmarks, t, [], 1);
+      wideLast = wideDetector.update(landmarks, t, [], 9 / 16);
+    }
+
+    expect(squareLast.walking).toBe(true);
+    expect(squareLast.channel).toBe('legs');
+    expect(wideLast.walking).toBe(false);
+
+    // Same check for arm-height (ARM_THRESHOLD_SW = 0.055):
+    // Amplitude 0.0075 -> at aspect = 1: diff = 2 * 0.0075 / 0.2 = 0.075 >= 0.055 (triggers).
+    // At aspect = 9/16: diff = 2 * 0.0075 * (9/16) / 0.2 = 0.0421875 < 0.055 (stays idle).
+    const squareArm = new KneeWalkDetector();
+    const wideArm = new KneeWalkDetector();
+    let squareArmLast = { walking: false, channel: 'none' };
+    let wideArmLast = { walking: false, channel: 'none' };
+
+    for (let t = 0; t <= 2400; t += 33) {
+      const swing = 0.0075 * Math.sin((2 * Math.PI * t) / 1200);
+      const landmarks = pose(0.85, 0.85, 0);
+      landmarks[13] = { x: 0.38, y: 0.45 - swing, z: 0, visibility: 0.9 };
+      landmarks[14] = { x: 0.62, y: 0.45 + swing, z: 0, visibility: 0.9 };
+      squareArmLast = squareArm.update(landmarks, t, [], 1);
+      wideArmLast = wideArm.update(landmarks, t, [], 9 / 16);
+    }
+
+    expect(squareArmLast.walking).toBe(true);
+    expect(squareArmLast.channel).toBe('arm-height');
+    expect(wideArmLast.walking).toBe(false);
+  });
 });
