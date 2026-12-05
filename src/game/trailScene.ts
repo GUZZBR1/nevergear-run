@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { RunnerState } from '../net/protocol.ts';
 import { MAX_REMOTES, unpackAppearance } from '../net/protocol.ts';
-import { TrailMap, zoneAt } from '../trail/map.ts';
-import { approach, lapDelta } from '../trail/math.ts';
+import { TRAIL_LENGTH, TrailMap, zoneAt } from '../trail/map.ts';
+import { approach, lapDelta, wrap } from '../trail/math.ts';
 import { RIVALS } from '../trail/rivals.ts';
 import type { Npc, NpcGait } from '../trail/types.ts';
 import { TrailWorld } from '../trail/world.ts';
@@ -40,6 +40,8 @@ const REBUILD_EVERY_MS = 1000;
 /** Runners outside this stretch around the player are neither drawn nor animated. */
 const DRAW_BEHIND = 30;
 const DRAW_AHEAD = 190;
+/** Moving faster than this is what starts the race. */
+const START_SPEED = 0.3;
 const SKY = '#9fd0e0';
 
 const HAIRSTYLES: Appearance['hair'][] = ['buzzed', 'buzzed-female', 'buns', 'long', 'parted'];
@@ -62,8 +64,6 @@ interface Remote {
   shownLane: number;
   avatar: number;
   builtAt: number;
-  /** When news of this runner completing the lap arrived. */
-  finishedAt?: number;
   rig?: CharacterRig;
   position: THREE.Vector3;
 }
@@ -102,7 +102,12 @@ export class TrailScene {
   private targetLane = 0;
   private dancing = false;
   private finished = false;
-  private finishedAt = 0;
+  /** The field waits on the grid until the player first moves. */
+  private started = false;
+  private inspecting = false;
+  /** Finish order as the relay saw it, for this player and for the others. */
+  private myFinishOrder?: number;
+  private readonly finishOrders = new Map<number, number>();
   private place = 1;
   private runnerCount = 1;
   private readonly shadowSlot = new THREE.Object3D();
@@ -168,14 +173,16 @@ export class TrailScene {
   restart(): void {
     this.playerDistance = 0;
     this.playerLane = this.targetLane = 0;
-    this.finished = false;
+    this.finished = this.started = false;
+    this.myFinishOrder = undefined;
     this.world = this.makeWorld();
     this.step(0);
   }
 
   /** Puts the player at a given distance, for inspecting the map. */
   jumpTo(distance: number): void {
-    this.playerDistance = Math.max(0, distance);
+    // Kept as total metres, as the other runners expect; stepping back past the start goes round.
+    this.playerDistance = distance < 0 ? wrap(distance, TRAIL_LENGTH) : distance;
     this.finished = false;
     this.step(0);
   }
@@ -194,7 +201,7 @@ export class TrailScene {
     remote.state = state;
     const now = performance.now();
     remote.receivedAt = now;
-    remote.finishedAt = state.s >= this.map.length ? (remote.finishedAt ?? now) : undefined;
+    if (state.s < TRAIL_LENGTH) this.finishOrders.delete(id);
     if (remote.avatar !== state.avatar && now - remote.builtAt >= REBUILD_EVERY_MS && this.scenery) {
       remote.builtAt = now;
       remote.rig?.dispose();
@@ -207,33 +214,49 @@ export class TrailScene {
   removeRemote(id: number): void {
     this.remotes.get(id)?.rig?.dispose();
     this.remotes.delete(id);
+    this.finishOrders.delete(id);
+  }
+
+  /** The relay's word on who completed the lap, and in what order. No `id` means this player. */
+  setFinish(id: number | undefined, order: number): void {
+    if (id === undefined) this.myFinishOrder = order;
+    else this.finishOrders.set(id, order);
+  }
+
+  get finishConfirmed(): boolean {
+    return this.myFinishOrder !== undefined;
+  }
+
+  leftRoom(): void {
+    this.myFinishOrder = undefined;
+    this.finishOrders.clear();
   }
 
   remotePosition = (id: number): THREE.Vector3 | undefined => this.remotes.get(id)?.position;
 
   /** What the other players need to draw this one. */
   localState(avatar: number): RunnerState {
-    return { s: this.playerDistance, laneOffset: this.playerLane, speed: this.playerSpeed, dance: this.dancing, avatar };
+    return { s: this.lapPosition(), laneOffset: this.playerLane, speed: this.playerSpeed, dance: this.dancing, avatar };
   }
 
-  update(dt: number, telemetry: RunnerTelemetry, options: { dance: boolean; stopped: boolean }): RaceHud {
+  update(dt: number, telemetry: RunnerTelemetry, options: { dance: boolean; stopped: boolean; inspecting: boolean }): RaceHud {
     const safeDt = Math.min(Math.max(dt, 0), 0.08);
     this.playerSpeed = options.stopped ? 0 : playerSpeedFromTelemetry(telemetry);
     this.dancing = options.dance;
     this.playerDistance += this.playerSpeed * safeDt;
     this.playerLane = approach(this.playerLane, this.targetLane, safeDt, 0.2);
-    if (!this.finished && this.playerDistance >= this.map.length) {
-      this.finished = true;
-      this.finishedAt = performance.now();
-    }
+    // Looking around the map goes round and round; only a race has a finish.
+    this.inspecting = options.inspecting;
+    if (!options.inspecting) this.finished ||= this.playerDistance >= TRAIL_LENGTH;
+    this.started ||= options.inspecting || this.playerSpeed > START_SPEED;
     this.step(safeDt);
     return {
-      distance: this.playerDistance,
+      distance: this.lapPosition(),
       speed: this.playerSpeed,
       cadence: telemetry.cadenceSpm,
       place: this.place,
       runners: this.runnerCount,
-      progress01: Math.min(1, this.playerDistance / this.map.length),
+      progress01: Math.min(1, this.lapPosition() / TRAIL_LENGTH),
       zone: zoneAt(this.playerDistance).name,
       finished: this.finished,
     };
@@ -279,11 +302,16 @@ export class TrailScene {
     });
   }
 
+  /** While inspecting, what is shown and shared stays within one lap, so nothing reads as a finish. */
+  private lapPosition(): number {
+    return this.inspecting ? wrap(this.playerDistance, TRAIL_LENGTH) : this.playerDistance;
+  }
+
   /** Moves everyone else, poses every runner and draws one frame. */
   private step(dt: number): void {
     if (!this.scenery) return;
     this.scenery.update(dt);
-    this.world.update(dt, { distance: this.playerDistance, lane: this.playerLane, speed: this.playerSpeed });
+    this.world.update(this.started ? dt : 0, { distance: this.playerDistance, lane: this.playerLane, speed: this.playerSpeed });
     this.shadows.count = 0;
     if (this.playerRig) this.pose(this.playerRig, dt, this.playerDistance, this.playerLane, this.playerSpeed, 1, this.dancing);
     this.stepRemotes(dt);
@@ -305,7 +333,7 @@ export class TrailScene {
       const ahead = lapDelta(this.playerDistance, npc.distance, this.map.length);
       rig.root.visible = !replaced && ahead > -DRAW_BEHIND && ahead < DRAW_AHEAD;
       if (rig.root.visible)
-        this.pose(rig, dt, npc.s, npc.lane, this.npcSpeed(npc.gait, npc), npc.role === 'oncoming' ? -1 : 1, npc.gait === 'cheer');
+        this.pose(rig, dt, npc.s, npc.lane, this.started ? this.npcSpeed(npc.gait, npc) : 0, npc.role === 'oncoming' ? -1 : 1, npc.gait === 'cheer');
     }
   }
 
@@ -361,10 +389,14 @@ export class TrailScene {
     const standings = this.world.standings();
     const remotes = [...this.remotes.values()];
     const mine = standings.find((entry) => entry.id === 'player')?.place ?? 1;
-    // Once across the line, only those who got there earlier are ahead.
-    const ahead = (r: Remote) =>
-      this.finished ? r.finishedAt !== undefined && r.finishedAt < this.finishedAt : r.state.s > this.playerDistance;
-    this.place = mine + remotes.filter(ahead).length;
-    this.runnerCount = standings.length + remotes.length;
+    // Once across the line the relay's order decides. It tells this player of its own finish before
+    // any later one, so while that is still on its way every finish already known came first.
+    const ahead = this.finished
+      ? [...this.finishOrders.values()].filter((order) => this.myFinishOrder === undefined || order < this.myFinishOrder)
+      : remotes.filter((r) => r.state.s > this.playerDistance);
+    this.place = mine + ahead.length;
+    // A finisher replayed by the relay may not have sent a position yet; they still count.
+    const unseen = [...this.finishOrders.keys()].filter((id) => !this.remotes.has(id)).length;
+    this.runnerCount = standings.length + remotes.length + unseen;
   }
 }

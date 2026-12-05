@@ -6,6 +6,8 @@ export interface NetEvents {
   leave(id: number): void;
   state(id: number, state: RunnerState): void;
   signal(from: number, signal: unknown): void;
+  /** `id` is undefined for this player's own finish. */
+  finish(id: number | undefined, order: number): void;
   closed(): void;
 }
 
@@ -28,6 +30,7 @@ export class NetClient {
         this.peers.delete(message.id);
         events.leave(message.id);
       } else if (message.t === 'signal') events.signal(message.from, message.signal);
+      else if (message.t === 'finish') events.finish(message.you ? undefined : message.id, message.order);
       else {
         const state = parseState(message.d);
         if (state) events.state(message.id, decodeState(state));

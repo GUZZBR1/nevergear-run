@@ -3,7 +3,7 @@ import { ArmsUp } from '../src/game/gestures.ts';
 import { metsAt, SessionStats } from '../src/game/session.ts';
 
 const run = (stats: SessionStats, seconds: number, speed: number, cadenceSpm: number, simulated = false) => {
-  for (let i = 0; i < seconds * 10; i += 1) stats.update(0.1, { speed, cadenceSpm, weightKg: 70, simulated });
+  for (let i = 0; i < seconds * 10; i += 1) stats.update(0.1, { speed, cadenceSpm, simulated });
 };
 
 describe('session summary', () => {
@@ -19,12 +19,14 @@ describe('session summary', () => {
     // 9 MET × 3.5 × 70 kg / 200 = 11.0 kcal per minute.
     expect(result.kcal).toBeCloseTo(11.025, 3);
     expect(result.simulated).toBe(false);
+    // The weight chosen at the end applies to the whole run.
+    expect(stats.summary(90).kcal).toBeCloseTo((11.025 * 90) / 70, 3);
   });
 
   it('scores an uneven rhythm lower and ignores a single spike for the peak', () => {
     const stats = new SessionStats();
     for (let i = 0; i < 20; i += 1) run(stats, 1, 3, i % 2 ? 130 : 170);
-    stats.update(0.03, { speed: 3, cadenceSpm: 400, weightKg: 70, simulated: true });
+    stats.update(0.03, { speed: 3, cadenceSpm: 400, simulated: true });
     const result = stats.summary();
     expect(result.consistency).toBeLessThan(90);
     expect(result.peakCadenceSpm).toBeLessThan(180);

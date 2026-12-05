@@ -25,6 +25,8 @@ export type ServerMessage =
   | { t: 'join'; id: number }
   | { t: 'leave'; id: number }
   | { t: 'signal'; from: number; signal: unknown }
+  /** The relay saw this runner complete the lap; a lower `order` got there first. `you` marks the receiver. */
+  | { t: 'finish'; id: number; order: number; you: boolean }
   | { t: 'state'; id: number; d: WireState };
 
 const BODIES = ['male', 'female'] as const;

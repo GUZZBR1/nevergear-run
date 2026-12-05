@@ -1,9 +1,11 @@
 // The island map as plain data, in metres. No drawing and no DOM, so it can be validated in Node.
 import { CatmullRomCurve3, Vector3 } from 'three';
-import { clamp, seeded, wrap } from './math.ts';
+import { clamp, seeded, TRAIL_LENGTH, wrap } from './math.ts';
 import type { Course } from './types.ts';
 
-export const TRAIL_LENGTH = 1300;
+export { TRAIL_LENGTH };
+/** Distance along the lap of the start and finish line, where the arch stands. */
+export const FINISH_S = 0;
 export const ROAD_HALF = 3;
 export const CURB_WIDTH = 0.35;
 export const OUTER_HALF = ROAD_HALF + CURB_WIDTH;

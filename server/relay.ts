@@ -3,10 +3,22 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_PLAYERS, parseState, RELAY_PATH, type ServerMessage } from '../src/net/protocol.ts';
+import { TRAIL_LENGTH } from '../src/trail/math.ts';
 
 /** Signalling messages carry session descriptions; nothing legitimate is bigger. */
 const MAX_BYTES = 16 * 1024;
 const MAX_PER_SECOND = 120;
+/** Unsent bytes a participant may pile up before being dropped: someone who stopped reading. */
+export const MAX_BACKLOG = 256 * 1024;
+
+export function deliver(
+  socket: Pick<WebSocket, 'readyState' | 'bufferedAmount' | 'send' | 'terminate'>,
+  message: ServerMessage,
+): void {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  if (socket.bufferedAmount > MAX_BACKLOG) socket.terminate();
+  else socket.send(JSON.stringify(message));
+}
 
 interface UpgradeSource {
   on(event: 'upgrade', listener: (request: IncomingMessage, socket: Duplex, head: Buffer) => void): unknown;
@@ -48,12 +60,13 @@ function sameOrigin(request: IncomingMessage): boolean {
 }
 
 export function attachRelay(server: UpgradeSource): void {
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES });
+  // No automatic pongs: browsers never ping, and replies would queue outside the backlog check.
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES, autoPong: false });
   const peers = new Map<number, WebSocket>();
   let nextId = 1;
-  const send = (socket: WebSocket, message: ServerMessage) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-  };
+  /** The one source of finish order for the room: the order in which finishes reach the relay. */
+  const finishes = new Map<number, number>();
+  let nextOrder = 1;
 
   server.on('upgrade', (request, socket, head) => {
     // Other upgrade paths belong to someone else, such as Vite's hot reload.
@@ -61,9 +74,10 @@ export function attachRelay(server: UpgradeSource): void {
     if (!sameOrigin(request) || peers.size >= MAX_PLAYERS) return void socket.destroy();
     sockets.handleUpgrade(request, socket, head, (client) => {
       const id = nextId++;
-      send(client, { t: 'welcome', id, peers: [...peers.keys()] });
-      peers.forEach((other) => send(other, { t: 'join', id }));
+      deliver(client, { t: 'welcome', id, peers: [...peers.keys()] });
+      peers.forEach((other) => deliver(other, { t: 'join', id }));
       peers.set(id, client);
+      finishes.forEach((order, finisher) => deliver(client, { t: 'finish', id: finisher, order, you: false }));
       let windowStart = 0;
       let count = 0;
       client.on('message', (data) => {
@@ -78,18 +92,26 @@ export function attachRelay(server: UpgradeSource): void {
         }
         const state = parseState(message);
         if (state) {
-          peers.forEach((other, otherId) => otherId !== id && send(other, { t: 'state', id, d: state }));
+          // A distance back under the lap means a new race.
+          if (state[0] < TRAIL_LENGTH) finishes.delete(id);
+          else if (!finishes.has(id)) {
+            const order = nextOrder++;
+            finishes.set(id, order);
+            peers.forEach((other, otherId) => deliver(other, { t: 'finish', id, order, you: otherId === id }));
+          }
+          peers.forEach((other, otherId) => otherId !== id && deliver(other, { t: 'state', id, d: state }));
           return;
         }
         const { to, signal } = (message ?? {}) as { to?: unknown; signal?: unknown };
         const target = typeof to === 'number' ? peers.get(to) : undefined;
         const clean = cleanSignal(signal);
-        if (target && clean) send(target, { t: 'signal', from: id, signal: clean });
+        if (target && clean) deliver(target, { t: 'signal', from: id, signal: clean });
       });
       client.on('error', () => client.terminate());
       client.on('close', () => {
         peers.delete(id);
-        peers.forEach((other) => send(other, { t: 'leave', id }));
+        finishes.delete(id);
+        peers.forEach((other) => deliver(other, { t: 'leave', id }));
       });
     });
   });

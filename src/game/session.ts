@@ -38,10 +38,11 @@ export class SessionStats {
   private peak = 0;
   /** Cadence smoothed over about a second, so one noisy frame is not the peak. */
   private sustained = 0;
-  private kcal = 0;
+  /** Kilocalories for each kilogram of body weight, so one weight applies to the whole run. */
+  private kcalPerKg = 0;
   private simulated = false;
 
-  update(dt: number, sample: { speed: number; cadenceSpm: number; weightKg: number; simulated: boolean }): void {
+  update(dt: number, sample: { speed: number; cadenceSpm: number; simulated: boolean }): void {
     if (!(dt > 0)) return;
     this.distanceM += sample.speed * dt;
     if (sample.speed < ACTIVE_FROM_MPS) {
@@ -50,7 +51,7 @@ export class SessionStats {
     }
     this.activeS += dt;
     this.simulated ||= sample.simulated;
-    this.kcal += ((metsAt(sample.speed) * 3.5 * sample.weightKg) / 200) * (dt / 60);
+    this.kcalPerKg += ((metsAt(sample.speed) * 3.5) / 200) * (dt / 60);
     const cadence = sample.cadenceSpm;
     if (cadence <= 0) return;
     this.cadenceS += dt;
@@ -60,7 +61,7 @@ export class SessionStats {
     this.peak = Math.max(this.peak, this.sustained);
   }
 
-  summary(): Summary {
+  summary(weightKg = DEFAULT_WEIGHT_KG): Summary {
     const mean = this.cadenceS ? this.sum / this.cadenceS : 0;
     const deviation = this.cadenceS ? Math.sqrt(Math.max(0, this.squares / this.cadenceS - mean * mean)) : 0;
     return {
@@ -69,7 +70,7 @@ export class SessionStats {
       meanCadenceSpm: mean,
       peakCadenceSpm: this.peak,
       consistency: this.cadenceS >= 5 ? Math.max(0, 100 * (1 - deviation / mean)) : undefined,
-      kcal: this.kcal,
+      kcal: this.kcalPerKg * weightKg,
       simulated: this.simulated,
     };
   }

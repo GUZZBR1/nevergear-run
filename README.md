@@ -31,7 +31,9 @@ corrida") aparece o resumo, separando o medido do estimado.
 nada é guardado). Cada um envia posição, velocidade, avatar e dança a 15 Hz; a voz vai direto
 entre os navegadores (WebRTC, sem STUN/TURN), posicionada pela distância. Para outras máquinas
 é preciso servir em HTTPS (o navegador exige para câmera e microfone); `npm run dev` só escuta
-em `localhost`. Não há largada sincronizada nem hospedagem de produção do relay.
+em `localhost`. Não há largada sincronizada nem hospedagem de produção do relay:
+a ordem de chegada entre jogadores é a ordem em que cada chegada alcança o relay. Os rivais só
+largam quando você começa a correr.
 
 ## Como decide
 

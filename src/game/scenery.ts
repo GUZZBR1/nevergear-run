@@ -1,7 +1,7 @@
 // Draws the island from the map: procedural geometry, merged or instanced to keep draw calls low.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CURB_WIDTH, OUTER_HALF, ROAD_HALF, SKIRT_DEPTH, TREE_HEIGHT, ZONES, zoneAt, type TrailMap } from '../trail/map.ts';
+import { CURB_WIDTH, FINISH_S, OUTER_HALF, ROAD_HALF, SKIRT_DEPTH, TREE_HEIGHT, ZONES, zoneAt, type TrailMap } from '../trail/map.ts';
 import { seeded } from '../trail/math.ts';
 import { buildTunnel, INNER } from '../trail/tunnel.ts';
 
@@ -226,8 +226,8 @@ function propParts(map: TrailMap): THREE.BufferGeometry[] {
       parts.push(beam(at(s, side * 5.2, -0.45), at(s + 3.05, side * 5.2, -0.45), 0.6, s % 2 ? '#d8cdb6' : '#cfc2a8'));
     }
   }
-  for (const side of [-1, 1]) parts.push(beam(at(8, side * 4, -0.4), at(8, side * 4, 5.4), 0.45, '#1b4939'));
-  parts.push(beam(at(8, -4.2, 5.5), at(8, 4.2, 5.5), 0.35, '#d6ee79'));
+  for (const side of [-1, 1]) parts.push(beam(at(FINISH_S, side * 4, -0.4), at(FINISH_S, side * 4, 5.4), 0.45, '#1b4939'));
+  parts.push(beam(at(FINISH_S, -4.2, 5.5), at(FINISH_S, 4.2, 5.5), 0.35, '#d6ee79'));
   const awnings = ['#e66948', '#48bcb4', '#e9c24d', '#a38adb'];
   for (let i = 0; i < 8; i += 1) {
     const s = 25 + i * 18;
@@ -271,7 +271,8 @@ function buildSigns(map: TrailMap): { board: THREE.Mesh; posts: THREE.BufferGeom
   const posts: THREE.BufferGeometry[] = [];
   labels.forEach((_, i) => {
     const finish = i === 12;
-    const s = finish ? 7.7 : (i + 1) * 100;
+    // The banner hangs just before the arch, on the side the finisher comes from.
+    const s = finish ? FINISH_S - 0.3 : (i + 1) * 100;
     const frame = map.frameAt(s);
     // Inside the tunnel the sign has to clear the wall.
     const lane = finish ? 0 : zoneAt(s).id === 'tunnel' ? 3.6 : 4.3;

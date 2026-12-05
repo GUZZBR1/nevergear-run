@@ -265,7 +265,7 @@ window.addEventListener('keydown', (event) => {
     if (event.key === '[') jump((stage?.distance ?? 0) - 20);
     if (event.key === ']') jump((stage?.distance ?? 0) + 20);
   }
-  if (event.code === 'Space' && event.target === document.body) {
+  if (event.code === 'Space' && (event.target === document.body || event.target === canvas)) {
     event.preventDefault();
     manualRun = true;
     setStateLabel();
@@ -309,7 +309,8 @@ function rows(list: HTMLElement, entries: Array<[string, string]>): void {
 function endSession(): void {
   if (ended || !lastHud) return;
   ended = true;
-  const result = session.summary();
+  const weight = weightKg();
+  const result = session.summary(weight);
   rows(summaryMeasured, [
     ['Tempo ativo', duration(result.activeS)],
     ['Cadência média', result.meanCadenceSpm ? `${decimal(result.meanCadenceSpm)} passos/min` : '—'],
@@ -320,7 +321,7 @@ function endSession(): void {
   ]);
   rows(summaryEstimated, [
     ['Calorias (METs pela intensidade)', `${decimal(result.kcal, 1)} kcal`],
-    ['Peso usado na conta', `${decimal(weightKg())} kg`],
+    ['Peso usado na conta', `${decimal(weight)} kg`],
   ]);
   summaryNote.textContent = result.simulated
     ? 'Atenção: parte desta corrida veio da prévia pelo teclado, não da câmera.'
@@ -339,6 +340,7 @@ element<HTMLButtonElement>('restart-button').addEventListener('click', () => {
 
 function leaveRoom(): void {
   net?.close();
+  stage?.leftRoom();
   voice?.close();
   net = undefined;
   voice = undefined;
@@ -370,6 +372,7 @@ function joinRoom(): void {
     },
     state: (id, state) => stage?.setRemote(id, state),
     signal: (from, signal) => chat.signal(from, signal),
+    finish: (id, order) => stage?.setFinish(id, order),
     closed: () => {
       if (net !== client) return;
       leaveRoom();
@@ -417,15 +420,19 @@ function animate(now: number): void {
   const hud = stage.update(dt, preview && !manualRun ? { ...frame, speedMps: 0 } : frame, {
     dance: finished || ended || armsUp,
     stopped: finished || ended,
+    inspecting: preview,
   });
   lastHud = hud;
   if (!ended) {
-    session.update(dt, { speed: hud.speed, cadenceSpm: frame.cadenceSpm, weightKg: weightKg(), simulated: manualRun });
+    session.update(dt, { speed: hud.speed, cadenceSpm: frame.cadenceSpm, simulated: manualRun });
     // Rivals move in 50 ms steps: wait a moment so a photo finish is settled before freezing the place.
     finishedAt = hud.finished ? (finishedAt ?? now) : undefined;
-    if (finishedAt !== undefined && now - finishedAt >= 200 && !preview) endSession();
+    // In a room, also wait (not forever) for the relay to place this finish among the others.
+    const waited = finishedAt === undefined ? 0 : now - finishedAt;
+    if (waited >= 200 && (!net || stage.finishConfirmed || waited >= 2000)) endSession();
   }
-  if (net && now - lastSend >= 1000 / SEND_HZ) {
+  // The crossing is sent at once: the relay orders finishers by arrival.
+  if (net && (now - lastSend >= 1000 / SEND_HZ || (hud.finished && !finished))) {
     lastSend = now;
     net.sendState(stage.localState(packAppearance(readAppearance())));
   }
