@@ -6,9 +6,11 @@ import { approach, lapDelta, wrap } from '../trail/math.ts';
 import { RIVALS } from '../trail/rivals.ts';
 import type { Npc, NpcGait } from '../trail/types.ts';
 import { TrailWorld } from '../trail/world.ts';
-import { CharacterRig, DEFAULT_APPEARANCE, QuaterniusAssets, type Appearance } from './avatar.ts';
+import { CharacterAssets, CharacterRig } from './avatar.ts';
+import { CHARACTERS, DEFAULT_APPEARANCE, type Appearance } from './characters.ts';
 import { playerSpeedFromTelemetry } from './playerSpeed.ts';
 import { buildScenery, type Scenery } from './scenery.ts';
+import { loadSceneryAssets } from './sceneryAssets.ts';
 
 export interface RunnerTelemetry {
   gait: 'still' | 'walk' | 'run';
@@ -44,18 +46,8 @@ const DRAW_AHEAD = 190;
 const START_SPEED = 0.3;
 const SKY = '#9fd0e0';
 
-const HAIRSTYLES: Appearance['hair'][] = ['buzzed', 'buzzed-female', 'buns', 'long', 'parted'];
-const COLORS: Appearance['hairColor'][] = ['natural', 'copper', 'natural', 'teal', 'violet'];
-
-/** Eight different people out of the same few parts. */
-const npcAppearance = (i: number): Appearance => ({
-  body: i % 2 ? 'female' : 'male',
-  skin: i % 4 < 2 ? 'dark' : 'light',
-  hair: HAIRSTYLES[i % HAIRSTYLES.length]!,
-  hairColor: COLORS[(i * 3) % COLORS.length]!,
-  beard: i % 4 === 0,
-  glasses: i % 3 === 1,
-});
+/** Neighbours in the field never look alike. */
+const npcAppearance = (i: number): Appearance => ({ character: CHARACTERS[(i * 5 + 1) % CHARACTERS.length]!.id });
 
 interface Remote {
   state: RunnerState;
@@ -88,7 +80,7 @@ export class TrailScene {
   readonly camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
   private readonly scene = new THREE.Scene();
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly assets = new QuaterniusAssets();
+  private readonly assets = new CharacterAssets();
   private scenery?: Scenery;
   /** One soft disc under each runner instead of shadow maps. */
   private readonly shadows: THREE.InstancedMesh;
@@ -148,9 +140,8 @@ export class TrailScene {
   }
 
   async load(): Promise<void> {
-    await this.assets.load(this.onAssetProgress);
-    const tree = await this.assets.getTreeTemplate();
-    this.scenery = buildScenery(this.map, tree.scene);
+    const [, scenery] = await Promise.all([this.assets.load(this.onAssetProgress), loadSceneryAssets()]);
+    this.scenery = buildScenery(this.map, scenery);
     this.scene.add(this.scenery.group);
     this.setAppearance(DEFAULT_APPEARANCE);
     this.world.npcs.forEach((npc, i) => {

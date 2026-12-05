@@ -4,17 +4,13 @@ import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { attachRelay, cleanSignal, deliver, MAX_BACKLOG, sameOrigin } from '../server/relay.ts';
-import { HAIR_OPTIONS, type Appearance } from '../src/game/avatar.ts';
+import { CHARACTERS } from '../src/game/characters.ts';
 import { encodeState, packAppearance, parseState, RELAY_PATH, unpackAppearance } from '../src/net/protocol.ts';
 
 describe('wire format', () => {
-  it('round-trips every appearance', () => {
-    for (const body of ['male', 'female'] as const)
-      for (const { id: hair } of HAIR_OPTIONS)
-        for (const hairColor of ['natural', 'violet'] as const) {
-          const appearance: Appearance = { body, skin: 'light', hair, hairColor, beard: true, glasses: false };
-          expect(unpackAppearance(packAppearance(appearance))).toEqual(appearance);
-        }
+  it('round-trips every appearance and survives an unknown one', () => {
+    for (const { id: character } of CHARACTERS) expect(unpackAppearance(packAppearance({ character }))).toEqual({ character });
+    expect(unpackAppearance(511)).toEqual({ character: 'male-a' });
   });
 
   it('stays under 80 bytes and rejects nonsense', () => {
