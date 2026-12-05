@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { CadenceMeasurementSource } from '../src/detector/cadenceTracker.ts';
 import { ContinuousSpeedEstimator } from '../src/detector/continuousSpeed.ts';
 import type { TorsoVerticalSample } from '../src/detector/torsoVertical.ts';
 
@@ -29,7 +30,7 @@ function drive(
   estimator: ContinuousSpeedEstimator,
   seconds: number,
   frame: (timeS: number) => { frequencyHz?: number; verticalSw?: number; armSw?: number },
-  corroborated?: { cadenceSpm: number; confidence01: number },
+  corroborated?: { cadenceSpm: number; confidence01: number; source?: CadenceMeasurementSource },
 ) {
   let reading = estimator.update(undefined, 0);
   for (let ms = 0; ms <= seconds * 1000; ms += 33) {
@@ -458,22 +459,50 @@ describe('ContinuousSpeedEstimator', () => {
     expect(fast.smoothedSpeedMps).toBeGreaterThan(slow.smoothedSpeedMps);
   });
 
+  it('lets a weak disagreeing shoulder fit stand aside for a corroborated cadence', () => {
+    // Faint shoulder sway can fit one cycle per step pair: a real knee cadence supplies the
+    // speed instead of being vetoed by a fit that cannot clear the displacement gate itself.
+    const reading = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({ frequencyHz: 1.25, verticalSw: 0.004 }),
+      { cadenceSpm: 150, confidence01: 0.8, source: 'knee' },
+    );
+
+    expect(reading.cadenceSpm).toBeCloseTo(150, -1);
+    expect(reading.smoothedSpeedMps).toBeGreaterThan(1);
+  });
+
+  it('does not treat the assumed bridge pace as a measurement', () => {
+    const reading = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({}),
+      { cadenceSpm: 150, confidence01: 0.2, source: 'assumed' },
+    );
+
+    expect(reading.cadenceSpm).toBe(0);
+    expect(reading.speedMps).toBe(0);
+  });
+
   it('still gates motion on shoulder displacement when cadence evidence is absent or disagrees', () => {
     const alone = drive(new ContinuousSpeedEstimator(), 6, () => ({
       frequencyHz: 4.8,
       verticalSw: 0.003,
       armSw: 0.02,
     }));
+    // A disagreeing cadence cannot overrule meaningful shoulder motion: the channel's own
+    // verdict stands and reports its measured pace.
     const disagreeing = drive(
       new ContinuousSpeedEstimator(),
       6,
-      () => ({ frequencyHz: 4.8, verticalSw: 0.003, armSw: 0.02 }),
-      { cadenceSpm: 100, confidence01: 0.9 },
+      () => ({ frequencyHz: 4.8, verticalSw: 0.01, armSw: 0.02 }),
+      { cadenceSpm: 100, confidence01: 0.9, source: 'stride' },
     );
 
     expect(alone.confidence01).toBeLessThan(0.3);
-    expect(disagreeing.confidence01).toBeLessThan(0.3);
-    expect(disagreeing.smoothedSpeedMps).toBeLessThan(1);
+    expect(disagreeing.cadenceSpm).toBeGreaterThan(240);
+    expect(disagreeing.confidence01).toBeGreaterThan(0.5);
   });
 
 });

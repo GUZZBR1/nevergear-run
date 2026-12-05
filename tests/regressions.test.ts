@@ -49,6 +49,32 @@ describe('jump in a run seen only in the knees', () => {
     expect(settled.every((r) => r.continuous.smoothedSpeedMps > 0.5)).toBe(true);
   });
 
+  it('shows running speed when faint shoulder sway repeats once per step pair', () => {
+    // A sub-cadence shoulder oscillation too faint to open the displacement gate must not veto
+    // the measured knee cadence.
+    const settled = drive((t) => {
+      const lift = 0.12 * Math.sin((2 * Math.PI * t) / 800);
+      const base = pose(t, { kneeLeft: Math.max(0, lift), kneeRight: Math.max(0, -lift) });
+      const sway = 0.004 * 0.14 * Math.sin((2 * Math.PI * t) / 800);
+      return { ...base, landmarks: base.landmarks.map((p) => ({ ...p, y: p.y + 0.1 - sway })) };
+    }, 9000).filter((r) => r.time > 3000);
+    expect(settled.every((r) => r.locomotion.cadenceSpm > 100)).toBe(true);
+    expect(settled.every((r) => r.continuous.smoothedSpeedMps > 0.5)).toBe(true);
+  });
+
+  it('carries the run speed over the landing while the knee window refills', () => {
+    // The tracker's bridge publishes an assumed pace after landing: the pre-jump speed must
+    // stand until the knee rhythm is measured again — no confidence dip to ~0.4 m/s.
+    const results = drive((t) => kneeRunWithJump(t), 9000);
+    const landing = results.filter((r) => r.time >= 5500 && r.time <= 7500);
+    expect(landing.every((r) => r.continuous.smoothedSpeedMps > 1)).toBe(true);
+  });
+
+  it('still brakes when the runner lands and stays at rest', () => {
+    const results = drive((t) => kneeRunWithJump(t, 5000), 12_000);
+    expect(results.filter((r) => r.time > 9000).every((r) => r.continuous.smoothedSpeedMps < 0.2)).toBe(true);
+  });
+
   it('still stops when the legs rest after the landing', () => {
     const results = drive((t) => kneeRunWithJump(t, 5000), 12_000);
     expect(results.filter((r) => r.time > 9000).every((r) => r.controls.sprintSpeed01 === 0)).toBe(true);
@@ -66,6 +92,8 @@ describe('a run followed by hops', () => {
     }, 18_000);
     expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
     expect(results.filter((r) => r.time > 9000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
+    // Successive hops without grounded steps collapse the bridge: no cadence, no held speed.
+    expect(results.filter((r) => r.time > 9000 && r.continuous.smoothedSpeedMps > 0.2).map((r) => r.time)).toEqual([]);
   });
 
   it('does not hand the pace from before a jump to a later run', () => {

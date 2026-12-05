@@ -57,7 +57,7 @@ export class RunPipeline {
     if (sample && eligible) {
       const jumped = this.jump.update(sample);
       const cadenceSuspended = this.jump.suppressesCadence(now);
-      const { cadence, reading } = this.analyzer.update(
+      const { cadence, measurement, reading } = this.analyzer.update(
         sample,
         current,
         now,
@@ -68,13 +68,20 @@ export class RunPipeline {
       if (jumped) this.continuousSpeed.discardSince(now - JUMP_ASCENT_LOOKBACK_MS);
       // The HUD prints locomotion cadence beside continuous speed: the speed estimate must
       // support every gait the cadence admits, so strides/knees/sway corroborate — or supply —
-      // the cadence when shoulder bounce is light or absent.
+      // the cadence when shoulder bounce is light or absent. The measurement source travels
+      // with it because the 'assumed' bridge pace is a prediction, not a measurement.
       const continuous = this.continuousSpeed.update(sample, now, {
         suspend: cadenceSuspended,
         corroborated:
           reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0
-            ? { cadenceSpm: reading.cadenceSpm, confidence01: reading.cadenceConfidence01 }
+            ? {
+                cadenceSpm: reading.cadenceSpm,
+                confidence01: reading.cadenceConfidence01,
+                source: measurement.measurementSource,
+              }
             : undefined,
+        // Grounded strides counted since the last jump keep the post-landing speed hold alive.
+        groundedSteps: measurement.evidence.stridesSinceJump,
       });
       this.coast =
         cadence.speed01 > 0

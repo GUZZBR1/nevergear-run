@@ -30,11 +30,13 @@ interface CadenceEvidence {
   somatic: boolean;
   /** How long whole-body evidence has persisted, bridging only sub-stride evidence holes. */
   somaticForMs: number;
+  /** Grounded strides measured since the last jump — the steps that keep a landing bridge alive. */
+  stridesSinceJump: boolean;
   lastStepAtMs: number;
   lastStrideAtMs: number;
 }
 
-type CadenceMeasurementSource = 'none' | 'assumed' | 'stride' | 'periodic' | 'knee' | 'walk' | 'arm' | 'fused';
+export type CadenceMeasurementSource = 'none' | 'assumed' | 'stride' | 'periodic' | 'knee' | 'walk' | 'arm' | 'fused';
 
 export interface CadenceResult {
   cadenceSpm: number;
@@ -503,6 +505,7 @@ export class CadenceTracker {
       lateral: lateralEvidence,
       somatic: activeRun,
       somaticForMs,
+      stridesSinceJump: this.stridesSinceJump,
       lastStepAtMs: this.lastStepAt,
       lastStrideAtMs: this.lastStrideAt,
     };

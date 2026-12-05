@@ -1,3 +1,4 @@
+import type { CadenceMeasurementSource } from './cadenceTracker.ts';
 import { median } from './math.ts';
 import { analyzePeriodicity, type TimedValue } from './periodicity.ts';
 import type { TorsoVerticalSample } from './torsoVertical.ts';
@@ -90,8 +91,13 @@ const PERIODICITY_MIN_OBSERVED_COVERAGE = 0.5;
 const PERIODICITY_MIN_PAIR_COVERAGE = 0.25;
 const FREQUENCY_MEMORY_MS = 1500;
 const MAX_JUMP_BRIDGE_MS = 700;
-/** From takeoff: the longest the pre-jump speed stands in while the history refills after a landing. */
-const MAX_JUMP_HOLD_MS = 1100;
+/**
+ * Base life of a post-jump speed hold: the airborne window plus enough grounded time for the
+ * first real strides to show. Grounded strides counted since the jump re-arm it every frame,
+ * so a landing that resumes running keeps its speed until fresh cadence returns — while a
+ * landing that turns out to be a stop or a follow-up hop lapses on schedule.
+ */
+const MAX_JUMP_HOLD_MS = 1200;
 /** A jump is recognized after takeoff, when the ascent may already have spoilt the measurement. */
 const JUMP_RECOGNITION_MS = 250;
 /** Above this frame interval, straight chords between samples start to bend a sprint's period. */
@@ -159,10 +165,13 @@ export interface VirtualSpeedInput {
  * A cadence measured by another channel (strides, alternating knees, weight transfer), in
  * steps/min with its own quality score. It corroborates a matching shoulder measurement — or
  * stands in for one when the shoulders show no bounce at all (a sway walk, a knee-only run).
+ * An 'assumed' source is the tracker's post-jump bridge prediction, not a measurement: it keeps
+ * a run's speed hold alive but never corroborates nor supplies a cadence itself.
  */
 export interface CorroboratedCadence {
   cadenceSpm: number;
   confidence01: number;
+  source?: CadenceMeasurementSource;
 }
 
 /**
@@ -372,13 +381,17 @@ export class ContinuousSpeedEstimator {
   update(
     sample: TorsoVerticalSample | undefined,
     nowMs: number,
-    options: { suspend?: boolean; corroborated?: CorroboratedCadence } = {},
+    options: { suspend?: boolean; corroborated?: CorroboratedCadence; groundedSteps?: boolean } = {},
   ): ContinuousSpeedReading {
     if (sample && !options.suspend) this.ingest(sample, nowMs);
 
     let evidence: Evidence;
     if (options.suspend) {
       this.suspensionStartedAtMs ??= nowMs;
+      // A bridge that collapses in flight ends the hold with it: the tracker saw the follow-up
+      // hop's edge (or ran out of grounded support) and withdrew the assumed pace, so the
+      // remembered speed stops pretending the run continues.
+      if (options.corroborated === undefined) this.jumpHold = undefined;
       if (!this.suspendedEvidence) {
         const fresh =
           this.lastRun && nowMs - this.lastRun.atMs <= JUMP_RECOGNITION_MS ? this.lastRun.evidence : undefined;
@@ -405,9 +418,31 @@ export class ContinuousSpeedEstimator {
     } else {
       this.suspendedEvidence = undefined;
       this.suspensionStartedAtMs = undefined;
-      const measured = this.measure(nowMs, options.corroborated);
+      // A cadence the tracker republishes while it has counted no grounded strides since the
+      // jump is the bridge's stale pace, not a fresh measurement — but only while a hold is
+      // alive to care; without one it is just an ordinary cadence.
+      const staleBridgeCadence = this.jumpHold !== undefined && options.groundedSteps !== true;
+      const measured = this.measure(nowMs, options.corroborated, !staleBridgeCadence);
       if (measured.covered && measured.frequencyMeasured) this.lastRun = { evidence: measured, atMs: nowMs };
-      if (this.jumpHold && (measured.covered || nowMs > this.jumpHold.untilMs)) this.jumpHold = undefined;
+      // While the tracker bridges a landed run it publishes its assumed pace, not a measurement —
+      // that presence only keeps the pre-landing speed standing. The hold ends when fresh cadence
+      // returns: a real measurement from this channel, or a measured (never 'assumed') cadence
+      // backed by grounded strides counted since the jump — the remembered frequency alone is
+      // just the hold's own echo, and the tracker's republished pre-jump intervals are just as
+      // stale. Those same strides re-arm the bounded timeout while the knee window refills; a
+      // landing that turns out to be a stop, or a follow-up hop, simply lets it lapse.
+      const freshCadenceOffered =
+        measured.frequencyMeasured ||
+        (options.groundedSteps === true &&
+          options.corroborated !== undefined &&
+          options.corroborated.source !== 'assumed' &&
+          options.corroborated.cadenceSpm > 0 &&
+          options.corroborated.confidence01 > 0);
+      if (this.jumpHold) {
+        if (freshCadenceOffered || options.corroborated === undefined || nowMs > this.jumpHold.untilMs)
+          this.jumpHold = undefined;
+        else if (options.groundedSteps) this.jumpHold.untilMs = nowMs + MAX_JUMP_HOLD_MS;
+      }
       evidence = this.jumpHold?.evidence ?? measured;
     }
 
@@ -476,7 +511,7 @@ export class ContinuousSpeedEstimator {
     this.lastSampleAt = nowMs;
   }
 
-  private measure(nowMs: number, corroborated?: CorroboratedCadence): Measurement {
+  private measure(nowMs: number, corroborated?: CorroboratedCadence, cadenceBackedBySteps = true): Measurement {
     trim(this.verticalHistory, nowMs, HISTORY_MS);
     trim(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS);
     trim(this.armHistory, nowMs, HISTORY_MS);
@@ -501,17 +536,22 @@ export class ContinuousSpeedEstimator {
     const memory = memoryForGap;
     const shoulderFrequencyHz = measuredFrequencyHz || memory?.frequencyHz || 0;
     // Gaits the shoulders cannot see (a flat-torso sway walk, a knee-only run) arrive through the
-    // corroborated cadence. When the shoulder channel does measure a frequency, only a cadence in
-    // the same band corroborates it.
+    // corroborated cadence. An 'assumed' source is a bridge prediction, never a measurement — and
+    // neither is a cadence republished while the tracker has counted no grounded steps since the
+    // jump: its stride intervals are the same pre-jump pace the bridge is already assuming.
     const corroboratedHz =
-      corroborated && corroborated.cadenceSpm > 0 && corroborated.confidence01 > 0
+      corroborated &&
+      corroborated.cadenceSpm > 0 &&
+      corroborated.confidence01 > 0 &&
+      corroborated.source !== 'assumed' &&
+      cadenceBackedBySteps
         ? corroborated.cadenceSpm / 60
         : 0;
-    const cadenceCorroborated =
+    const cadenceAgrees =
       corroboratedHz > 0 &&
-      (shoulderFrequencyHz === 0 ||
-        Math.max(shoulderFrequencyHz, corroboratedHz) / Math.min(shoulderFrequencyHz, corroboratedHz) <=
-          CORROBORATION_MAX_RATIO);
+      shoulderFrequencyHz > 0 &&
+      Math.max(shoulderFrequencyHz, corroboratedHz) / Math.min(shoulderFrequencyHz, corroboratedHz) <=
+        CORROBORATION_MAX_RATIO;
     const fitFrequencyHz = shoulderFrequencyHz || corroboratedHz;
 
     const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
@@ -524,25 +564,30 @@ export class ContinuousSpeedEstimator {
     const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
     // Independent stride/sway/knee evidence admits the motion the displacement gate cannot see —
     // a light-bouncing runner keeps full confidence, and a flat-shouldered gait still reads as
-    // movement — while uncorroborated motion still faces the shoulder-amplitude guard. A silent
-    // shoulder channel only stands aside while it stays quiet on raw energy, not just on the
-    // fitted component: vertical motion it observed but could not lock to (repeated hops, jolts)
-    // is its own negative verdict, not an absent signal.
+    // movement — while uncorroborated motion still faces the shoulder-amplitude guard. Shoulder
+    // evidence only vetoes that corroboration when it is strong enough to be its own verdict:
+    // a disagreeing frequency needs real raw energy (faint fits read one cycle per step-pair and
+    // veto nothing), and a missing frequency needs a quiet channel — loud motion it could not
+    // lock to (repeated hops, jolts) means "rejected", not "absent".
     const verticalEnergyRms = rms(this.verticalHistory, nowMs, Math.min(harmonicWindowMs, 1000), true);
+    const shoulderQuiet = verticalEnergyRms < DISPLACEMENT_GATE_FULL;
     const corroboration =
-      cadenceCorroborated && (shoulderFrequencyHz > 0 || verticalEnergyRms < DISPLACEMENT_GATE_FULL);
-    const periodicity01 = measuredFrequencyHz
-      ? clamp01(sprint?.r2 ?? periodicity.regularity)
-      : memory
-        ? clamp01(memory.periodicity01)
-        : corroboration
-          ? (corroborated?.confidence01 ?? 0)
-          : 0;
+      corroboratedHz > 0 && (shoulderFrequencyHz > 0 ? cadenceAgrees || shoulderQuiet : shoulderQuiet);
+    // When corroboration wins over a faint disagreeing fit, the corroborated cadence — not the
+    // subharmonic artifact — is the step rate.
+    const shoulderAdopted = shoulderFrequencyHz > 0 && (!corroboration || cadenceAgrees);
+    const frequencyHz = shoulderAdopted ? shoulderFrequencyHz : corroboration ? corroboratedHz : 0;
+    const periodicity01 = shoulderAdopted
+      ? measuredFrequencyHz
+        ? clamp01(sprint?.r2 ?? periodicity.regularity)
+        : clamp01(memory?.periodicity01 ?? 0)
+      : corroboration
+        ? (corroborated?.confidence01 ?? 0)
+        : 0;
     const displacementGate = smoothstep(DISPLACEMENT_GATE_START, DISPLACEMENT_GATE_FULL, verticalAmplitudeRms);
     const gate =
       smoothstep(PERIODICITY_GATE_START, PERIODICITY_GATE_FULL, periodicity01) *
       Math.max(displacementGate, corroboration ? (corroborated?.confidence01 ?? 0) : 0);
-    const frequencyHz = shoulderFrequencyHz || (corroboration ? corroboratedHz : 0);
     const coherentVerticalVelocityRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * verticalAmplitudeRms : 0;
     const { speedMps, stepLengthM, effort01 } = virtualSpeedMps({
       frequencyHz,
@@ -553,11 +598,12 @@ export class ContinuousSpeedEstimator {
     const accelerationRms = frequencyHz > 0 ? 2 * Math.PI * frequencyHz * coherentVerticalVelocityRms : 0;
 
     // A corroboration-supplied cadence is still a real measurement: it seeds jump holds so a
-    // knee-only run keeps its speed through the flight, exactly like a shoulder-measured one.
-    const fromCorroboration = shoulderFrequencyHz === 0 && corroboration;
+    // knee-only run keeps its speed through the flight, exactly like a shoulder-measured one —
+    // even when the remembered frequency is echoing the same cadence back.
+    const fromCorroboration = corroboration && !shoulderAdopted;
     return {
       frequencyHz,
-      frequencyMeasured: measuredFrequencyHz > 0 || fromCorroboration,
+      frequencyMeasured: measuredFrequencyHz > 0 || corroboration,
       periodicity01,
       verticalVelocityRms,
       coherentVerticalVelocityRms,
