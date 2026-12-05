@@ -379,6 +379,8 @@ export class ContinuousSpeedEstimator {
       maxLagMs: MAX_PERIOD_MS,
       minTrough: -0.2,
       minR1: 0.2,
+      minR2: 0.38,
+      minHalf: 0.38,
       checkStationarity: true,
     });
     const sprint = sparseSprint(this.verticalHistory);
