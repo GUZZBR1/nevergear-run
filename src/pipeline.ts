@@ -37,6 +37,7 @@ export class RunPipeline {
   private readonly continuousSpeed = new ContinuousSpeedEstimator();
   private readonly jump = new JumpDetector();
   private confirmed = false;
+  private hadCadence = false;
   private coast?: { speed01: number; cadenceSpm: number; measuredAt: number };
 
   update(input: PoseSnapshot): RunResult {
@@ -71,7 +72,8 @@ export class RunPipeline {
       // the cadence when shoulder bounce is light or absent. The measurement source travels
       // with it because the 'assumed' bridge pace is a prediction, not a measurement.
       const hasCadence = reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0;
-      const bridgeWithdrawn = !hasCadence && !cadenceSuspended;
+      const bridgeWithdrawn = !hasCadence && (!cadenceSuspended || this.hadCadence);
+      this.hadCadence = hasCadence;
       const continuous = this.continuousSpeed.update(sample, now, {
         suspend: cadenceSuspended,
         corroborated: hasCadence
@@ -141,6 +143,7 @@ export class RunPipeline {
     this.jump.reset();
     this.channel.reset();
     this.confirmed = false;
+    this.hadCadence = false;
     this.coast = undefined;
   }
 }

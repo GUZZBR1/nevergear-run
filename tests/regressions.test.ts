@@ -100,6 +100,9 @@ describe('a run followed by hops', () => {
     expect(results.flatMap((r) => r.events).filter((e) => e.type === 'jump').length).toBeGreaterThan(5);
     expect(results.filter((r) => r.time > 9000 && r.controls.sprintSpeed01 > 0).map((r) => r.time)).toEqual([]);
     // Successive hops without grounded steps collapse the bridge: no cadence, no held speed.
+    const secondHopCollapsed = results.find((r) => r.time >= 5800 && r.time <= 6300 && r.locomotion.cadenceSpm === 0);
+    expect(secondHopCollapsed).toBeDefined();
+    expect(secondHopCollapsed!.continuous.speedMps).toBe(0);
     expect(results.filter((r) => r.time > 9000 && r.continuous.smoothedSpeedMps > 0.2).map((r) => r.time)).toEqual([]);
   });
 
