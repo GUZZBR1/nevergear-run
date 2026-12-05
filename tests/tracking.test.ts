@@ -82,9 +82,7 @@ describe('RunPipeline tracking handoff and coasting', () => {
     }
   });
 
-  it('requires 3 good frames to recover after lost, even when lost via collapsed shoulder width', () => {
-    const pipeline = new RunPipeline();
-    for (let t = 0; t <= 1000; t += 33) pipeline.update(pose(t));
+  it('stays lost across sustained collapsed shoulder widths and requires 3 usable frames to recover', () => {
     const collapsed = (t: number) => {
       const base = pose(t);
       return {
@@ -92,17 +90,37 @@ describe('RunPipeline tracking handoff and coasting', () => {
         landmarks: base.landmarks.map((p, i) => (i === 11 || i === 12 ? { ...p, x: 0.5 } : p)),
       };
     };
+
+    // Cold-start collapsed shoulders must stay lost and never pre-confirm the gate.
+    const cold = new RunPipeline();
+    for (let t = 0; t <= 1200; t += 33) {
+      expect(cold.update(collapsed(t)).controls.trackingState).toBe('lost');
+    }
+    expect(cold.update(pose(1233)).controls.trackingState).toBe('degraded');
+    expect(cold.update(pose(1266)).controls.trackingState).toBe('degraded');
+    expect(cold.update(pose(1299)).controls.trackingState).toBe('tracked');
+
+    // After tracking is established, collapsed shoulders time out to lost and stay lost indefinitely.
+    const pipeline = new RunPipeline();
+    for (let t = 0; t <= 1000; t += 33) pipeline.update(pose(t));
     let lostAt: number | undefined;
-    for (let t = 1033; t <= 2200; t += 33) {
-      if (pipeline.update(collapsed(t)).controls.trackingState === 'lost') {
-        lostAt = t;
-        break;
+    for (let t = 1033; t <= 4000; t += 33) {
+      const state = pipeline.update(collapsed(t)).controls.trackingState;
+      if (lostAt === undefined) {
+        if (state === 'lost') lostAt = t;
+      } else {
+        expect(state).toBe('lost');
       }
     }
     expect(lostAt).toBeDefined();
-    expect(pipeline.update(pose(lostAt! + 33)).controls.trackingState).toBe('degraded');
-    expect(pipeline.update(pose(lostAt! + 66)).controls.trackingState).toBe('degraded');
-    expect(pipeline.update(pose(lostAt! + 99)).controls.trackingState).toBe('tracked');
+    expect(lostAt!).toBeLessThan(2000);
+    // Recovery requires 3 consecutive usable poses (an intervening collapsed pose resets the count).
+    expect(pipeline.update(pose(4033)).controls.trackingState).toBe('degraded');
+    expect(pipeline.update(pose(4066)).controls.trackingState).toBe('degraded');
+    expect(pipeline.update(collapsed(4099)).controls.trackingState).toBe('degraded');
+    expect(pipeline.update(pose(4132)).controls.trackingState).toBe('degraded');
+    expect(pipeline.update(pose(4165)).controls.trackingState).toBe('degraded');
+    expect(pipeline.update(pose(4198)).controls.trackingState).toBe('tracked');
   });
 
   it('returns neutral still locomotion and zero speed on the exact lost transition frame', () => {

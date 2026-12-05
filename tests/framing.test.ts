@@ -56,6 +56,12 @@ describe('framingAdvice', () => {
       i === 0 || i === 11 || i === 12 ? { x: Number.NaN, y: Number.NaN, z: 0, visibility: Number.NaN, presence: 0 } : p,
     );
     expect(framingAdvice(nanPose)).toBe('no-body');
+
+    const croppedHead = goodPose();
+    croppedHead.landmarks = croppedHead.landmarks.map((p, i) =>
+      i === 0 ? { ...p, y: -0.08, visibility: 0.1, presence: 0.1 } : p,
+    );
+    expect(framingAdvice(croppedHead)).toBe('headroom');
   });
 });
 
@@ -85,11 +91,18 @@ describe('HeadWarning', () => {
     expect(warning.update({ ...goodPose(3700), landmarks: [] })).toBe(false);
   });
 
-  it('ignores NaN or low-confidence nose points', () => {
+  it('warns on low-confidence out-of-frame noses while ignoring NaN and low-confidence in-frame noses', () => {
     const warning = new HeadWarning();
     expect(warning.update(noseAt(0, Number.NaN))).toBe(false);
     expect(warning.update(noseAt(2000, Number.NaN))).toBe(false);
-    expect(warning.update(noseAt(4000, -0.2, 0.1))).toBe(false);
+    // Real top-edge head crops receive low visibility from MediaPipe (y < 0, visibility ~0.1).
+    expect(warning.update(noseAt(3000, -0.08, 0.1))).toBe(false);
+    expect(warning.update(noseAt(4499, -0.08, 0.1))).toBe(false);
+    expect(warning.update(noseAt(4500, -0.08, 0.1))).toBe(true);
+    // Low-confidence in-frame nose (e.g. occlusion) must not prematurely clear an active warning.
+    expect(warning.update(noseAt(4600, 0.05, 0.1))).toBe(true);
+    // Confident in-frame nose clears it.
+    expect(warning.update(noseAt(4700, 0.05, 0.8))).toBe(false);
   });
 });
 

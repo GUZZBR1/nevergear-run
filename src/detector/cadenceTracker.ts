@@ -429,8 +429,10 @@ export class CadenceTracker {
     } else if (!suspend) {
       this.moving = this.bounce.isMoving(nowMs);
       this.walking = false;
-      this.lateralActive = false;
     }
+    // Mask lateral evidence on missing frames without resetting the hysteresis latch so a brief
+    // dropout while sway stays between entry and exit thresholds cannot lose a steady run.
+    const lateralEvidence = Boolean(sample) && !suspend && this.lateralActive;
     if ((bounceCandidate && grounded) || kneeRunning || glidingRun) this.stridesSinceJump = true;
     if (kneeRunning || glidingRun) this.bridgeUntil = Number.NEGATIVE_INFINITY;
     else if (nowMs < this.bridgeUntil) this.moving = true;
@@ -450,8 +452,8 @@ export class CadenceTracker {
     if (activeRun) this.lastStrideAt = nowMs;
     // Sustained weight transfer with any coherent vertical bounce at all is running; only lateral
     // sway with a truly flat torso must hit the bridge cap.
-    if ((bounceCandidate || weakVertical) && this.lateralActive) this.lastStrideAt = nowMs;
-    if (activeRun || this.lateralActive) this.lastMovingAt = nowMs;
+    if ((bounceCandidate || weakVertical) && lateralEvidence) this.lastStrideAt = nowMs;
+    if (activeRun || lateralEvidence) this.lastMovingAt = nowMs;
     // Corroboration judges the latest strides alone, never the whole speed history: a slow or
     // uneven start must not delay the verdict once the rhythm is real. Every interval in the
     // record spans a full stride — one measured from an unwitnessed rise never enters it — so a
@@ -474,7 +476,7 @@ export class CadenceTracker {
       ((recentStrides.every(inBand) && recentStrides.some(strictlyInBand)) ||
         (extendedStrides.length >= STRIDES_EXTENDED && inBand(meanOf(extendedStrides)) && regular(extendedStrides)));
     if (
-      (!activeRun && !this.lateralActive && nowMs - this.lastMovingAt >= RUN_TRUST_HOLD_MS) ||
+      (!activeRun && !lateralEvidence && nowMs - this.lastMovingAt >= RUN_TRUST_HOLD_MS) ||
       nowMs - this.lastStrideAt >= LATERAL_BRIDGE_CAP_MS
     )
       this.trusted = false;
@@ -483,7 +485,7 @@ export class CadenceTracker {
       (kneeRunning ||
         (activeRun &&
           nowMs - this.movingSince >= RUN_TRUST_MS &&
-          (this.lateralActive || strideEvidence || periodicEvidence)))
+          (lateralEvidence || strideEvidence || periodicEvidence)))
     )
       this.trusted = true;
     // Running wins: its bounce also sways.
@@ -491,7 +493,7 @@ export class CadenceTracker {
       walking: this.walking,
       periodic: periodicEvidence,
       knee: kneeRunning,
-      lateral: this.lateralActive,
+      lateral: lateralEvidence,
       somatic: activeRun,
       somaticForMs,
       lastStepAtMs: this.lastStepAt,

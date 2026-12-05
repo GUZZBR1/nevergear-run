@@ -5,7 +5,7 @@ import { isFinitePoint, landmarkConfidence } from './math.ts';
 const HEAD_OUT_AFTER_MS = 1500;
 /** Once shown, the head has to come clearly back inside. */
 const HEAD_BACK_MARGIN = 0.02;
-/** Minimum nose confidence to trust a head-in/out reading while still allowing top-edge crops. */
+/** Minimum confidence to trust an in-frame nose reading; out-of-frame noses naturally score low. */
 const HEAD_MIN_CONFIDENCE = 0.3;
 
 /**
@@ -19,8 +19,9 @@ export class HeadWarning {
   /** Whether to ask the player to get their head back into the picture. */
   update(snapshot: PoseSnapshot): boolean {
     const nose = snapshot.landmarks[0];
-    // No readable nose says nothing new: keep whatever was being shown.
-    if (!isFinitePoint(nose) || landmarkConfidence(nose) < HEAD_MIN_CONFIDENCE) return this.shown;
+    // Out-of-frame noses (y < 0) naturally receive low visibility from MediaPipe, so only gate
+    // confidence on in-frame readings (avoiding low-confidence occlusions clearing a warning).
+    if (!isFinitePoint(nose) || (nose.y >= 0 && landmarkConfidence(nose) < HEAD_MIN_CONFIDENCE)) return this.shown;
     if (nose.y >= (this.shown ? HEAD_BACK_MARGIN : 0)) {
       this.outSince = undefined;
       this.shown = false;
@@ -67,7 +68,13 @@ export type FramingAdvice = 'no-body' | 'too-close' | 'headroom' | 'too-far' | '
 /** What the player should change before a race, or undefined when the picture is good. */
 export function framingAdvice(snapshot: PoseSnapshot): FramingAdvice | undefined {
   const [nose, left, right] = [0, 11, 12].map((index) => snapshot.landmarks[index]);
-  if (!isFinitePoint(nose) || !isFinitePoint(left) || !isFinitePoint(right) || landmarkConfidence(nose, left, right) < 0.5)
+  if (
+    !isFinitePoint(nose) ||
+    !isFinitePoint(left) ||
+    !isFinitePoint(right) ||
+    landmarkConfidence(left, right) < 0.5 ||
+    (nose.y >= 0 && landmarkConfidence(nose) < 0.5)
+  )
     return 'no-body';
   const span = Math.abs(left.x - right.x);
   if (span > MAX_SHOULDER_SPAN) return 'too-close';
