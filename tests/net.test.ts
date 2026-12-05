@@ -1,8 +1,9 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { attachRelay, deliver, MAX_BACKLOG } from '../server/relay.ts';
+import { attachRelay, deliver, MAX_BACKLOG, sameOrigin } from '../server/relay.ts';
 import { HAIR_OPTIONS, type Appearance } from '../src/game/avatar.ts';
 import { encodeState, packAppearance, parseState, RELAY_PATH, unpackAppearance } from '../src/net/protocol.ts';
 
@@ -70,7 +71,23 @@ describe('relay', () => {
   });
 
   it('survives a request target that is not a URL', () => {
-    expect(() => server.emit('upgrade', { url: '//[', headers: {} }, { destroy() {} }, Buffer.alloc(0))).not.toThrow();
+    expect(() => server.emit('upgrade', { url: '//[', headers: {} }, new PassThrough(), Buffer.alloc(0))).not.toThrow();
+  });
+
+  it('survives a reset on an upgrade it leaves to others', () => {
+    const socket = new PassThrough();
+    server.emit('upgrade', { url: '/nope', headers: {} }, socket, Buffer.alloc(0));
+    expect(() => socket.emit('error', new Error('read ECONNRESET'))).not.toThrow();
+  });
+
+  it('closes upgrades nobody else will answer only when it is the sole listener', () => {
+    for (const only of [false, true]) {
+      const alone = createServer();
+      attachRelay(alone, only);
+      const socket = new PassThrough();
+      alone.emit('upgrade', { url: '/nope', headers: {} }, socket, Buffer.alloc(0));
+      expect(socket.destroyed).toBe(only);
+    }
   });
 
   it('drops a participant who stopped reading instead of queueing for them', () => {
@@ -89,6 +106,21 @@ describe('relay', () => {
   it('refuses a page from another site', async () => {
     const { socket } = connect('http://elsewhere.example');
     await new Promise((resolve) => socket.on('error', resolve));
+  });
+
+  it('refuses a Host that is not local, even with a matching Origin (DNS rebinding)', async () => {
+    const headers = (host?: string, origin?: string) => ({ headers: { host, origin } });
+    for (const host of ['localhost:5173', '127.0.0.1:5173', '[::1]:5173', 'localhost'])
+      expect(sameOrigin(headers(host, `http://${host}`))).toBe(true);
+    expect(sameOrigin(headers('localhost:5173'))).toBe(true);
+    for (const host of ['evil.example:5173', '192.168.0.2:5173', 'localhost.evil.example', 'localhost@evil.example', undefined])
+      expect(sameOrigin(headers(host, `http://${host}`))).toBe(false);
+    expect(sameOrigin(headers('localhost:5173', 'http://localhost:5174'))).toBe(false);
+    const { socket } = connect(undefined, url.replace('127.0.0.1', 'localhost'));
+    await new Promise((resolve) => socket.on('open', resolve));
+    socket.close();
+    const rebound = new WebSocket(url, { headers: { host: 'evil.example' }, origin: 'http://evil.example' });
+    await new Promise((resolve) => rebound.on('error', resolve));
   });
 
   it('gives the whole room one finish order, newcomers included', async () => {

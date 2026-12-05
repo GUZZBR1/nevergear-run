@@ -8,7 +8,7 @@ export default defineConfig({
       // Multiplayer shares the dev and preview servers, so there is nothing else to start.
       name: 'trail-relay',
       configureServer: (server) => void (server.httpServer && attachRelay(server.httpServer)),
-      configurePreviewServer: (server) => attachRelay(server.httpServer),
+      configurePreviewServer: (server) => attachRelay(server.httpServer, true),
     },
   ],
   server: { host: 'localhost', port: 5173 },

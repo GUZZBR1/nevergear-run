@@ -47,18 +47,25 @@ function isRelayPath(url = '/'): boolean {
   return url.split('?')[0] === RELAY_PATH;
 }
 
-/** Browsers always send Origin: refusing other sites keeps a stray web page out of the room. */
-function sameOrigin(request: IncomingMessage): boolean {
+/** The dev and preview servers listen on localhost; any other name could point here by DNS rebinding. */
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Browsers always send Origin: refusing other sites keeps a stray web page out of the room. The Host
+ * must also be local, or a site whose name was rebound to 127.0.0.1 would count as the same origin.
+ */
+export function sameOrigin(request: Pick<IncomingMessage, 'headers'>): boolean {
   const { origin, host } = request.headers;
-  if (!origin) return true;
   try {
-    return new URL(origin).host === host;
+    if (!host || !LOCAL_HOSTS.has(new URL(`http://${host}`).hostname)) return false;
+    return !origin || new URL(origin).host === host;
   } catch {
     return false;
   }
 }
 
-export function attachRelay(server: UpgradeSource): void {
+/** `soleUpgrader`: nothing else on this server answers upgrades, so other paths are closed, not left hanging. */
+export function attachRelay(server: UpgradeSource, soleUpgrader = false): void {
   // No automatic pongs: browsers never ping, and replies would queue outside the backlog check.
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES, autoPong: false });
   const peers = new Map<number, WebSocket>();
@@ -68,8 +75,10 @@ export function attachRelay(server: UpgradeSource): void {
   let nextOrder = 1;
 
   server.on('upgrade', (request, socket, head) => {
+    // Node leaves an upgraded socket without an error listener: a reset would take the server down.
+    socket.on('error', () => socket.destroy());
     // Other upgrade paths belong to someone else, such as Vite's hot reload.
-    if (!isRelayPath(request.url)) return;
+    if (!isRelayPath(request.url)) return void (soleUpgrader && socket.destroy());
     if (!sameOrigin(request) || peers.size >= MAX_PLAYERS) return void socket.destroy();
     sockets.handleUpgrade(request, socket, head, (client) => {
       const id = nextId++;
