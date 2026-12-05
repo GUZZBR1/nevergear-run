@@ -1,3 +1,4 @@
+import { ContinuousSpeedEstimator, type ContinuousSpeedReading } from './detector/continuousSpeed.ts';
 import { upsideDown } from './detector/framing.ts';
 import { JumpDetector } from './detector/jumpDetector.ts';
 import { LocomotionAnalyzer, type LocomotionReading } from './detector/locomotion.ts';
@@ -22,6 +23,7 @@ export type RunEvent = { type: 'jump' } | { type: 'step'; side: 'left' | 'right'
 export interface RunResult {
   controls: Controls;
   locomotion: LocomotionReading;
+  continuous: ContinuousSpeedReading;
   events: RunEvent[];
 }
 
@@ -30,6 +32,7 @@ export class RunPipeline {
   private readonly gate = new TrackingGate(SHOULDERS);
   private readonly channel = new TorsoVerticalChannel();
   private readonly analyzer = new LocomotionAnalyzer();
+  private readonly continuousSpeed = new ContinuousSpeedEstimator();
   private readonly jump = new JumpDetector();
   private confirmed = false;
   private missingSince?: number;
@@ -65,6 +68,7 @@ export class RunPipeline {
         this.jump.suppressesCadence(now),
         this.jump.hasLanded,
       );
+      const continuous = this.continuousSpeed.update(sample, now);
       this.coast =
         cadence.speed01 > 0
           ? { speed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, measuredAt: now }
@@ -74,6 +78,7 @@ export class RunPipeline {
       return {
         controls: { sprintSpeed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, trackingState: tracking.state },
         locomotion: reading,
+        continuous,
         events,
       };
     }
@@ -82,9 +87,10 @@ export class RunPipeline {
     const lost = tracking.state === 'lost' || now - this.missingSince >= LOST_AFTER_MS;
     const state: TrackingState = lost ? 'lost' : 'degraded';
     const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
+    const continuous = this.continuousSpeed.update(undefined, now);
     const controls = { ...this.coasted(now), trackingState: state };
     if (lost) this.forget();
-    return { controls, locomotion, events };
+    return { controls, locomotion, continuous, events };
   }
 
   /** Carries the last measured speed through a short tracking hole, fading to zero. */
@@ -107,6 +113,7 @@ export class RunPipeline {
   /** Drops everything measured from a player who is gone. */
   private forget(): void {
     this.analyzer.reset();
+    this.continuousSpeed.reset();
     this.jump.reset();
     this.channel.reset();
     this.confirmed = false;
