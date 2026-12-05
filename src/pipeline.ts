@@ -3,7 +3,7 @@ import { upsideDown } from './detector/framing.ts';
 import { JumpDetector } from './detector/jumpDetector.ts';
 import { LocomotionAnalyzer, type LocomotionReading } from './detector/locomotion.ts';
 import { TorsoVerticalChannel } from './detector/torsoVertical.ts';
-import { LOST_AFTER_MS, TrackingGate } from './detector/trackingGate.ts';
+import { STAY_TRACKED_FLOOR, TrackingGate } from './detector/trackingGate.ts';
 import type { PoseSnapshot, TrackingState } from './detector/types.ts';
 
 /** Only the shoulders are required: hips sit at the bottom edge of a laptop webcam frame. */
@@ -37,34 +37,34 @@ export class RunPipeline {
   private readonly continuousSpeed = new ContinuousSpeedEstimator();
   private readonly jump = new JumpDetector();
   private confirmed = false;
-  private missingSince?: number;
   private coast?: { speed01: number; cadenceSpm: number; measuredAt: number };
 
   update(input: PoseSnapshot): RunResult {
     // Hips above shoulders is an impossible skeleton: treat the frame as having no player.
     const snapshot = upsideDown(input) ? { ...input, landmarks: [], worldLandmarks: [] } : input;
-    const tracking = this.gate.evaluate(snapshot);
-    if (tracking.state === 'tracked') this.confirmed = true;
-    else if (tracking.state === 'lost') this.confirmed = false;
+    const empty = { ...snapshot, landmarks: [], worldLandmarks: [] };
+    const sample = this.channel.update(snapshot, this.confirmed ? STAY_TRACKED_FLOOR : undefined);
+    const tracking = this.gate.evaluate(snapshot, SHOULDERS, 'image', Boolean(sample));
+    this.confirmed = tracking.confirmed;
     const current = { ...snapshot, trackingState: tracking.state, bodyConfidence: tracking.confidence };
 
-    const [ls, rs, lh, rh] = [11, 12, 23, 24].map((index) => snapshot.landmarks[index]);
-    const shouldersConfident = [ls, rs].every((p) => p && (p.visibility ?? 0) >= 0.7 && (p.presence ?? 0) >= 0.7);
-    const hips = [lh?.visibility ?? 0, rh?.visibility ?? 0];
-    const oneHipVisible = Boolean(lh && rh) && Math.max(...hips) >= 0.5 && Math.min(...hips) < 0.5;
     const eligible =
       tracking.state === 'tracked' ||
-      (shouldersConfident && oneHipVisible) ||
-      (this.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
-    const sample = eligible ? this.channel.update(current) : undefined;
+      (tracking.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
     const now = snapshot.timestampMs;
     const events: RunEvent[] = [];
 
-    if (sample) {
-      this.missingSince = undefined;
+    if (sample && eligible) {
       const jumped = this.jump.update(sample);
       const cadenceSuspended = this.jump.suppressesCadence(now);
-      const { cadence, reading } = this.analyzer.update(sample, current, now, cadenceSuspended, this.jump.hasLanded);
+      const { cadence, reading } = this.analyzer.update(
+        sample,
+        current,
+        now,
+        cadenceSuspended,
+        this.jump.isGrounded,
+        jumped,
+      );
       if (jumped) this.continuousSpeed.discardSince(now - JUMP_ASCENT_LOOKBACK_MS);
       const continuous = this.continuousSpeed.update(sample, now, { suspend: cadenceSuspended });
       this.coast =
@@ -81,13 +81,21 @@ export class RunPipeline {
       };
     }
 
-    this.missingSince ??= now;
-    const lost = tracking.state === 'lost' || now - this.missingSince >= LOST_AFTER_MS;
-    const state: TrackingState = lost ? 'lost' : 'degraded';
+    if (tracking.state === 'lost') {
+      this.forget();
+      const lostSnapshot = { ...empty, trackingState: 'lost' as const, bodyConfidence: 0 };
+      const locomotion = this.analyzer.update(undefined, lostSnapshot, now, false).reading;
+      const continuous = this.continuousSpeed.update(undefined, now);
+      return {
+        controls: { sprintSpeed01: 0, cadenceSpm: 0, trackingState: 'lost' },
+        locomotion,
+        continuous,
+        events,
+      };
+    }
     const locomotion = this.analyzer.update(undefined, current, now, this.jump.suppressesCadence(now)).reading;
     const continuous = this.continuousSpeed.update(undefined, now, { suspend: this.jump.suppressesCadence(now) });
-    const controls = { ...this.coasted(now), trackingState: state };
-    if (lost) this.forget();
+    const controls = { ...this.coasted(now), trackingState: 'degraded' as const };
     return { controls, locomotion, continuous, events };
   }
 
@@ -105,7 +113,6 @@ export class RunPipeline {
   reset(): void {
     this.forget();
     this.gate.reset();
-    this.missingSince = undefined;
   }
 
   /** Drops everything measured from a player who is gone. */

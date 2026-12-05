@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RunPipeline } from '../src/pipeline.ts';
-import { pose } from './fixtures/syntheticPose';
+import { pose } from './fixtures/syntheticPose.ts';
 
 const maxSpeed = (frame: (time: number) => ReturnType<typeof pose>) => {
   const pipeline = new RunPipeline();

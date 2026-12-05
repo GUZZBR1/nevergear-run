@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RunPipeline } from '../src/pipeline.ts';
-import { pose, poseWithHipBounce } from './fixtures/syntheticPose';
+import { pose, poseWithHipBounce } from './fixtures/syntheticPose.ts';
 
 function runningFrame(t: number) {
   return poseWithHipBounce(t, 0.016 * Math.sin((2 * Math.PI * 2.5 * t) / 1000));

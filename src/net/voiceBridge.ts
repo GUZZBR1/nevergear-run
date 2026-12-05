@@ -15,13 +15,16 @@ export class RelayVoiceBridge implements MultiplayerVoiceBridge {
   private readonly signalHandlers = new Set<(from: string, signal: VoiceSignal) => void>();
   private readonly updateHandlers = new Set<(update: PeersUpdate) => void>();
   private readonly timer = setInterval(() => this.tick(), TICK_MS);
+  private readonly room: VoiceRoom;
+  /** Where a player's voice comes from; undefined while that runner has no position. */
+  private readonly locate: (id: number) => PlayerPose3D | undefined;
+  private readonly listener: () => PlayerPose3D;
 
-  constructor(
-    private readonly room: VoiceRoom,
-    /** Where a player's voice comes from; undefined while that runner has no position. */
-    private readonly locate: (id: number) => PlayerPose3D | undefined,
-    private readonly listener: () => PlayerPose3D,
-  ) {}
+  constructor(room: VoiceRoom, locate: (id: number) => PlayerPose3D | undefined, listener: () => PlayerPose3D) {
+    this.room = room;
+    this.locate = locate;
+    this.listener = listener;
+  }
 
   get localPlayerId(): string {
     return String(this.room.id ?? '');

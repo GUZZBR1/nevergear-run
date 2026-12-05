@@ -1,9 +1,10 @@
 import type { PoseLandmarker } from '@mediapipe/tasks-vision';
-import { framingAdvice, HeadWarning, type FramingAdvice } from './detector/framing.ts';
+import { framingAdvice, HeadWarning, upsideDown, type FramingAdvice } from './detector/framing.ts';
+import { visibleImagePoint } from './detector/math.ts';
 import type { PoseSnapshot } from './detector/types.ts';
+import { createPoseLandmarker } from './landmarker.ts';
 import { RunPipeline } from './pipeline.ts';
 import { Recorder } from './recorder.ts';
-import { createPoseLandmarker } from './vision/createLandmarker.ts';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>('video');
@@ -12,6 +13,7 @@ const start = element<HTMLButtonElement>('start');
 const record = element<HTMLButtonElement>('record');
 const label = element<HTMLSelectElement>('label');
 
+const BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
 const GAIT = { still: 'PARADO', walk: 'ANDANDO', run: 'CORRENDO' } as const;
 const ADVICE: Record<FramingAdvice, string> = {
   'no-body': 'Apareça na câmera com os dois ombros',
@@ -20,39 +22,119 @@ const ADVICE: Record<FramingAdvice, string> = {
   'too-far': 'Chegue mais perto',
   'off-center': 'Vá para o meio da imagem',
 };
+const DRAW_MIN_CONFIDENCE = 0.5;
+// ?model=lite trades accuracy for speed on slow machines.
+const MODEL =
+  new URLSearchParams(location.search).get('model') === 'lite'
+    ? 'pose_landmarker_lite.59929e1d.task'
+    : 'pose_landmarker_full.5134a3aa.task';
+
 const pipeline = new RunPipeline();
 const head = new HeadWarning();
-let recording: Recorder | undefined;
+let recording: { recorder: Recorder; label: string } | undefined;
+let session: { stream: MediaStream; landmarker: PoseLandmarker; frameId?: number } | undefined;
 
-let parts = 0;
+let partNumber = 0;
+let activeParts = 0;
+
+// Lightweight rolling diagnostics to distinguish inference cost from detector/UI work.
+const timings: { inference: number[]; pipeline: number[]; draw: number[] } = {
+  inference: [],
+  pipeline: [],
+  draw: [],
+};
+let lastTimingReportAt = performance.now();
+
+function reportTimings(now: number): void {
+  if (now - lastTimingReportAt < 5_000) return;
+  const percentile = (values: number[], fraction: number) => {
+    if (!values.length) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))]!;
+  };
+  const summary = Object.fromEntries(
+    Object.entries(timings).map(([name, values]) => [
+      name,
+      { p50Ms: Number(percentile(values, 0.5).toFixed(1)), p95Ms: Number(percentile(values, 0.95).toFixed(1)) },
+    ]),
+  );
+  console.info('[nevergear perf] last 5s', summary);
+  for (const values of Object.values(timings)) values.length = 0;
+  lastTimingReportAt = now;
+}
 
 /**
  * Lists a finished file as a link. The browser can silently refuse a download the page starts by
- * itself, so each one waits for a click and stays available for another try.
+ * itself, so each one waits for a click and stays available for another try until dismissed.
  */
-function offer(file: Blob | undefined): void {
+function offer(file: Blob | undefined, recordingLabel: string): void {
   if (!file) return;
+  const url = URL.createObjectURL(file);
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(file);
-  link.download = `corrida-${label.value}-${Date.now()}.json`;
-  link.textContent = `Baixar parte ${++parts}: ${label.value} (${(file.size / 1e6).toFixed(1)} MB)`;
+  link.href = url;
+  link.download = `corrida-${recordingLabel}-${Date.now()}.json`;
+  link.textContent = `Baixar parte ${++partNumber}: ${recordingLabel} (${(file.size / 1e6).toFixed(1)} MB)`;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = 'Remover';
   const item = document.createElement('li');
-  item.append(link);
+  remove.addEventListener('click', () => {
+    URL.revokeObjectURL(url);
+    item.remove();
+    activeParts -= 1;
+  });
+  item.append(link, ' ', remove);
   element('files').append(item);
+  activeParts += 1;
+}
+
+function stopRecording(): void {
+  if (!recording) return;
+  offer(recording.recorder.take(), recording.label);
+  recording = undefined;
+  record.textContent = 'Gravar';
+  label.disabled = false;
+}
+
+function stopSession(): void {
+  stopRecording();
+  if (session) {
+    if (session.frameId !== undefined) video.cancelVideoFrameCallback(session.frameId);
+    session.stream.getTracks().forEach((track) => track.stop());
+    session.landmarker.close();
+    session = undefined;
+  }
+  video.srcObject = null;
+  pipeline.reset();
+  head.reset();
+  overlay.getContext('2d')?.clearRect(0, 0, overlay.width, overlay.height);
+  for (const values of Object.values(timings)) values.length = 0;
+  lastTimingReportAt = performance.now();
+  record.disabled = true;
 }
 
 // The recordings live only in this page.
 addEventListener('beforeunload', (event) => {
-  if (recording || parts > 0) event.preventDefault();
+  if (recording || activeParts > 0) event.preventDefault();
 });
+addEventListener('pagehide', stopSession);
 
-function draw(snapshot: PoseSnapshot): void {
-  const context = overlay.getContext('2d')!;
-  overlay.width = snapshot.frameWidth;
-  overlay.height = snapshot.frameHeight;
+function draw(snapshot: PoseSnapshot): number {
+  const startedAt = performance.now();
+  const context = overlay.getContext('2d');
+  if (!context) return performance.now() - startedAt;
+  if (overlay.width !== snapshot.frameWidth || overlay.height !== snapshot.frameHeight) {
+    overlay.width = snapshot.frameWidth;
+    overlay.height = snapshot.frameHeight;
+  } else {
+    context.clearRect(0, 0, overlay.width, overlay.height);
+  }
   context.fillStyle = context.strokeStyle = '#5f5';
   context.lineWidth = 4;
-  const points = [0, 11, 12].map((index) => snapshot.landmarks[index]);
+  const points = [0, 11, 12].map((index) => {
+    const point = snapshot.landmarks[index];
+    return visibleImagePoint(point, DRAW_MIN_CONFIDENCE) ? point : undefined;
+  });
   for (const point of points) {
     if (!point) continue;
     context.beginPath();
@@ -60,44 +142,77 @@ function draw(snapshot: PoseSnapshot): void {
     context.fill();
   }
   const [, left, right] = points;
-  if (!left || !right) return;
+  if (!left || !right) return performance.now() - startedAt;
   context.beginPath();
   context.moveTo(left.x * overlay.width, left.y * overlay.height);
   context.lineTo(right.x * overlay.width, right.y * overlay.height);
   context.stroke();
+  return performance.now() - startedAt;
 }
 
-function show(snapshot: PoseSnapshot): void {
-  const { locomotion, controls } = pipeline.update(snapshot);
+function setText(id: string, text: string): void {
+  const node = element(id);
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function show(snapshot: PoseSnapshot): { pipelineMs: number; drawMs: number } {
+  const pipelineStartedAt = performance.now();
+  const clean = upsideDown(snapshot) ? { ...snapshot, landmarks: [], worldLandmarks: [] } : snapshot;
+  const { locomotion, controls } = pipeline.update(clean);
+  const pipelineMs = performance.now() - pipelineStartedAt;
   const lost = controls.trackingState === 'lost';
   const state = element('state');
-  state.textContent = lost ? 'SEM RASTREIO' : GAIT[locomotion.gait];
-  state.dataset.gait = lost ? '' : locomotion.gait;
-  element('numbers').textContent =
-    `${Math.round(locomotion.cadenceSpm)} passos/min · intensidade ${Math.round(locomotion.intensity01 * 100)}%`;
-  const advice = framingAdvice(snapshot);
-  element('advice').textContent = head.update(snapshot)
-    ? 'Sua cabeça saiu da imagem'
-    : advice
-      ? ADVICE[advice]
-      : '';
-  draw(snapshot);
+  setText('state', lost ? 'SEM RASTREIO' : GAIT[locomotion.gait]);
+  const gait = lost ? '' : locomotion.gait;
+  if (state.dataset.gait !== gait) state.dataset.gait = gait;
+  setText(
+    'numbers',
+    lost
+      ? ''
+      : `${Math.round(locomotion.cadenceSpm)} passos/min · intensidade ${Math.round(locomotion.intensity01 * 100)}%`,
+  );
+  const advice = framingAdvice(clean);
+  setText(
+    'advice',
+    head.update(clean)
+      ? 'Sua cabeça saiu da imagem'
+      : advice
+        ? ADVICE[advice]
+        : '',
+  );
+  const drawMs = draw(clean);
+  return { pipelineMs, drawMs };
 }
 
-function watch(landmarker: PoseLandmarker): void {
+function watch(current: { stream: MediaStream; landmarker: PoseLandmarker; frameId?: number }): void {
+  let lastTimestampMs = -1;
   const onFrame = (now: number) => {
+    if (session !== current) return;
     try {
-      measure(now);
-      video.requestVideoFrameCallback(onFrame);
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0) {
+        // MediaPipe VIDEO mode requires strictly increasing timestamps across frames.
+        const timestampMs = now > lastTimestampMs ? now : lastTimestampMs + 1;
+        lastTimestampMs = timestampMs;
+        measure(timestampMs);
+      }
+      current.frameId = video.requestVideoFrameCallback(onFrame);
     } catch (error) {
-      element('state').textContent = 'ERRO';
-      element('advice').textContent = `A detecção parou, recarregue a página: ${error instanceof Error ? error.message : error}`;
+      stopSession();
+      const state = element('state');
+      state.textContent = 'ERRO';
+      state.dataset.gait = '';
+      element('numbers').textContent = '';
+      element('advice').textContent = `A detecção parou: ${error instanceof Error ? error.message : error}`;
+      start.textContent = 'Tentar de novo';
+      start.disabled = false;
     }
   };
-  const measure = (now: number) => {
-    const result = landmarker.detectForVideo(video, now);
+  const measure = (timestampMs: number) => {
+    const inferenceStartedAt = performance.now();
+    const result = current.landmarker.detectForVideo(video, timestampMs);
+    timings.inference.push(performance.now() - inferenceStartedAt);
     const snapshot: PoseSnapshot = {
-      timestampMs: now,
+      timestampMs,
       landmarks: result.landmarks[0] ?? [],
       worldLandmarks: result.worldLandmarks[0] ?? [],
       trackingState: 'tracked',
@@ -105,13 +220,30 @@ function watch(landmarker: PoseLandmarker): void {
       frameWidth: video.videoWidth,
       frameHeight: video.videoHeight,
     };
-    offer(recording?.push(snapshot));
-    show(snapshot);
+    if (recording) offer(recording.recorder.push(snapshot), recording.label);
+    const { pipelineMs, drawMs } = show(snapshot);
+    timings.pipeline.push(pipelineMs);
+    timings.draw.push(drawMs);
+    reportTimings(performance.now());
   };
-  video.requestVideoFrameCallback(onFrame);
+  current.frameId = video.requestVideoFrameCallback(onFrame);
 }
 
 start.addEventListener('click', async () => {
+  if (session) {
+    stopSession();
+    const state = element('state');
+    state.textContent = '—';
+    state.dataset.gait = '';
+    element('numbers').textContent = '';
+    element('advice').textContent = '';
+    start.textContent = 'Ligar câmera';
+    return;
+  }
+  if (typeof video.requestVideoFrameCallback !== 'function') {
+    element('advice').textContent = 'Seu navegador não suporta requestVideoFrameCallback.';
+    return;
+  }
   start.disabled = true;
   start.textContent = 'Carregando…';
   let stream: MediaStream | undefined;
@@ -121,11 +253,16 @@ start.addEventListener('click', async () => {
     });
     video.srcObject = stream;
     await video.play();
-    watch(await createPoseLandmarker());
-    start.textContent = 'Câmera ligada';
+    const landmarker = await createPoseLandmarker(`${BASE}mediapipe/models/${MODEL}`);
+    session = { stream, landmarker };
+    lastTimingReportAt = performance.now();
+    watch(session);
+    start.textContent = 'Desligar câmera';
+    start.disabled = false;
     record.disabled = false;
   } catch (error) {
     stream?.getTracks().forEach((track) => track.stop());
+    video.srcObject = null;
     element('advice').textContent = `Não deu para iniciar: ${error instanceof Error ? error.message : error}`;
     start.textContent = 'Tentar de novo';
     start.disabled = false;
@@ -134,13 +271,10 @@ start.addEventListener('click', async () => {
 
 record.addEventListener('click', () => {
   if (!recording) {
-    recording = new Recorder(label.value);
+    recording = { recorder: new Recorder(label.value), label: label.value };
     record.textContent = 'Parar';
     label.disabled = true;
     return;
   }
-  offer(recording.take());
-  recording = undefined;
-  record.textContent = 'Gravar';
-  label.disabled = false;
+  stopRecording();
 });

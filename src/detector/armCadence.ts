@@ -216,13 +216,19 @@ export class ArmCadenceTracker {
 
   update(snapshot: PoseSnapshot, nowMs = snapshot.timestampMs): ArmCadenceMeasurement {
     const sample = this.readSample(snapshot);
+    let addedSample = false;
     if (sample) {
-      if (this.samples.at(-1)?.t === sample.t) this.samples[this.samples.length - 1] = sample;
-      else if (!this.samples.length || sample.t > this.samples.at(-1)!.t) this.samples.push(sample);
+      if (this.samples.at(-1)?.t === sample.t) {
+        this.samples[this.samples.length - 1] = sample;
+        addedSample = true;
+      } else if (!this.samples.length || sample.t > this.samples.at(-1)!.t) {
+        this.samples.push(sample);
+        addedSample = true;
+      }
     }
     this.samples = this.samples.filter((entry) => nowMs - entry.t <= WINDOW_MS);
 
-    const measured = this.measure(nowMs);
+    const measured = addedSample ? this.measure(nowMs) : undefined;
     if (measured) {
       this.recentPeriodsMs.push(measured.periodMs);
       if (this.recentPeriodsMs.length > 5) this.recentPeriodsMs.shift();
@@ -231,7 +237,7 @@ export class ArmCadenceTracker {
         cadenceSpm: 120_000 / periodMs,
         periodMs,
         confidence01: measured.confidence01,
-        measuredAtMs: nowMs,
+        measuredAtMs: measured.measuredAtMs,
         fresh: true,
       };
       return this.lastMeasurement;
@@ -312,11 +318,14 @@ export class ArmCadenceTracker {
     };
   }
 
-  private measure(nowMs: number): { periodMs: number; confidence01: number } | undefined {
+  private measure(nowMs: number): { periodMs: number; confidence01: number; measuredAtMs: number } | undefined {
     const window = this.samples.filter((sample) => nowMs - sample.t <= ANALYSIS_WINDOW_MS);
-    if (window.length < MIN_SAMPLES || nowMs - window[0]!.t < MIN_ANALYSIS_SPAN_MS) return undefined;
+    if (window.length < MIN_SAMPLES || window[window.length - 1]!.t - window[0]!.t < MIN_ANALYSIS_SPAN_MS)
+      return undefined;
     const recent = window.filter((sample) => nowMs - sample.t <= QUALITY_WINDOW_MS);
-    if (recent.length < MIN_SAMPLES || longestGapMs(recent) > MAX_EVIDENCE_GAP_MS) return undefined;
+    if (recent.length < MIN_SAMPLES) return undefined;
+    const latestAtMs = recent[recent.length - 1]!.t;
+    if (nowMs - latestAtMs > MAX_EVIDENCE_GAP_MS || longestGapMs(recent) > MAX_EVIDENCE_GAP_MS) return undefined;
 
     const elbowQuality = mean(recent.map((sample) => sample.elbowConfidence));
     const frontal = mean(recent.map((sample) => sample.frontal));
@@ -421,6 +430,6 @@ export class ArmCadenceTracker {
     const confidence01 = clamp(
       0.32 + 0.2 * quality01 + 0.15 * anti01 + 0.2 * clamp(regularity) + 0.08 * wrist01 + (methodAgreement ? 0.05 : 0),
     );
-    return { periodMs, confidence01 };
+    return { periodMs, confidence01, measuredAtMs: latestAtMs };
   }
 }
