@@ -37,6 +37,7 @@ export class RunPipeline {
   private readonly continuousSpeed = new ContinuousSpeedEstimator();
   private readonly jump = new JumpDetector();
   private confirmed = false;
+  private hadCadence = false;
   private coast?: { speed01: number; cadenceSpm: number; measuredAt: number };
 
   update(input: PoseSnapshot): RunResult {
@@ -70,18 +71,22 @@ export class RunPipeline {
       // support every gait the cadence admits, so strides/knees/sway corroborate — or supply —
       // the cadence when shoulder bounce is light or absent. The measurement source travels
       // with it because the 'assumed' bridge pace is a prediction, not a measurement.
+      const hasCadence = reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0;
+      const bridgeWithdrawn = this.hadCadence && !hasCadence;
+      this.hadCadence = hasCadence;
       const continuous = this.continuousSpeed.update(sample, now, {
         suspend: cadenceSuspended,
-        corroborated:
-          reading.cadenceSpm > 0 && reading.cadenceConfidence01 > 0
-            ? {
-                cadenceSpm: reading.cadenceSpm,
-                confidence01: reading.cadenceConfidence01,
-                source: measurement.measurementSource,
-              }
-            : undefined,
+        corroborated: hasCadence
+          ? {
+              cadenceSpm: reading.cadenceSpm,
+              confidence01: reading.cadenceConfidence01,
+              source: measurement.measurementSource,
+            }
+          : undefined,
+        bridgeWithdrawn,
         // Grounded strides counted since the last jump keep the post-landing speed hold alive.
         groundedSteps: measurement.evidence.stridesSinceJump,
+        groundedStrideAtMs: measurement.evidence.lastGroundedStrideAtMs,
       });
       this.coast =
         cadence.speed01 > 0
@@ -138,6 +143,7 @@ export class RunPipeline {
     this.jump.reset();
     this.channel.reset();
     this.confirmed = false;
+    this.hadCadence = false;
     this.coast = undefined;
   }
 }

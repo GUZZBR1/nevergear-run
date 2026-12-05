@@ -374,14 +374,20 @@ export class ContinuousSpeedEstimator {
   private suspendedEvidence?: Evidence;
   private suspensionStartedAtMs?: number;
   private lastRun?: { evidence: Evidence; atMs: number };
-  private jumpHold?: { evidence: Evidence; untilMs: number };
+  private jumpHold?: { evidence: Evidence; untilMs: number; lastStrideAtMs: number };
   private frequencyMemory?: { frequencyHz: number; periodicity01: number; notAfterMs: number };
   private smoothedSpeedMps = 0;
 
   update(
     sample: TorsoVerticalSample | undefined,
     nowMs: number,
-    options: { suspend?: boolean; corroborated?: CorroboratedCadence; groundedSteps?: boolean } = {},
+    options: {
+      suspend?: boolean;
+      corroborated?: CorroboratedCadence;
+      bridgeWithdrawn?: boolean;
+      groundedSteps?: boolean;
+      groundedStrideAtMs?: number;
+    } = {},
   ): ContinuousSpeedReading {
     if (sample && !options.suspend) this.ingest(sample, nowMs);
 
@@ -391,13 +397,18 @@ export class ContinuousSpeedEstimator {
       // A bridge that collapses in flight ends the hold with it: the tracker saw the follow-up
       // hop's edge (or ran out of grounded support) and withdrew the assumed pace, so the
       // remembered speed stops pretending the run continues.
-      if (options.corroborated === undefined) this.jumpHold = undefined;
+      if (options.bridgeWithdrawn) this.jumpHold = undefined;
       if (!this.suspendedEvidence) {
         const fresh =
           this.lastRun && nowMs - this.lastRun.atMs <= JUMP_RECOGNITION_MS ? this.lastRun.evidence : undefined;
         // Only a fresh measurement starts a hold, so follow-up hops cannot extend one.
-        if (fresh) this.jumpHold = { evidence: fresh, untilMs: nowMs + MAX_JUMP_HOLD_MS };
-        else if (this.jumpHold && nowMs > this.jumpHold.untilMs) this.jumpHold = undefined;
+        if (fresh) {
+          this.jumpHold = {
+            evidence: fresh,
+            untilMs: nowMs + MAX_JUMP_HOLD_MS,
+            lastStrideAtMs: options.groundedStrideAtMs ?? Number.NEGATIVE_INFINITY,
+          };
+        } else if (this.jumpHold && nowMs > this.jumpHold.untilMs) this.jumpHold = undefined;
         this.suspendedEvidence = fresh ?? this.jumpHold?.evidence ?? ZERO_EVIDENCE;
         if (this.suspendedEvidence.frequencyHz > 0) {
           this.frequencyMemory = {
@@ -439,9 +450,15 @@ export class ContinuousSpeedEstimator {
           options.corroborated.cadenceSpm > 0 &&
           options.corroborated.confidence01 > 0);
       if (this.jumpHold) {
-        if (freshCadenceOffered || options.corroborated === undefined || nowMs > this.jumpHold.untilMs)
+        if (freshCadenceOffered || options.bridgeWithdrawn || nowMs > this.jumpHold.untilMs)
           this.jumpHold = undefined;
-        else if (options.groundedSteps) this.jumpHold.untilMs = nowMs + MAX_JUMP_HOLD_MS;
+        else if (
+          options.groundedStrideAtMs !== undefined &&
+          options.groundedStrideAtMs > this.jumpHold.lastStrideAtMs
+        ) {
+          this.jumpHold.lastStrideAtMs = options.groundedStrideAtMs;
+          this.jumpHold.untilMs = nowMs + MAX_JUMP_HOLD_MS;
+        }
       }
       evidence = this.jumpHold?.evidence ?? measured;
     }
@@ -554,14 +571,6 @@ export class ContinuousSpeedEstimator {
         CORROBORATION_MAX_RATIO;
     const fitFrequencyHz = shoulderFrequencyHz || corroboratedHz;
 
-    const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
-    const harmonicWindowMs =
-      fitFrequencyHz > 0
-        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / fitFrequencyHz))
-        : MIN_HARMONIC_WINDOW_MS;
-    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, fitFrequencyHz);
-    const verticalAmplitudeRms = amplitudeRms ?? 0;
-    const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
     // Independent stride/sway/knee evidence admits the motion the displacement gate cannot see —
     // a light-bouncing runner keeps full confidence, and a flat-shouldered gait still reads as
     // movement — while uncorroborated motion still faces the shoulder-amplitude guard. Shoulder
@@ -569,7 +578,11 @@ export class ContinuousSpeedEstimator {
     // a disagreeing frequency needs real raw energy (faint fits read one cycle per step-pair and
     // veto nothing), and a missing frequency needs a quiet channel — loud motion it could not
     // lock to (repeated hops, jolts) means "rejected", not "absent".
-    const verticalEnergyRms = rms(this.verticalHistory, nowMs, Math.min(harmonicWindowMs, 1000), true);
+    const energyWindowMs =
+      fitFrequencyHz > 0
+        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / fitFrequencyHz))
+        : MIN_HARMONIC_WINDOW_MS;
+    const verticalEnergyRms = rms(this.verticalHistory, nowMs, Math.min(energyWindowMs, 1000), true);
     const shoulderQuiet = verticalEnergyRms < DISPLACEMENT_GATE_FULL;
     const corroboration =
       corroboratedHz > 0 && (shoulderFrequencyHz > 0 ? cadenceAgrees || shoulderQuiet : shoulderQuiet);
@@ -577,6 +590,15 @@ export class ContinuousSpeedEstimator {
     // subharmonic artifact — is the step rate.
     const shoulderAdopted = shoulderFrequencyHz > 0 && (!corroboration || cadenceAgrees);
     const frequencyHz = shoulderAdopted ? shoulderFrequencyHz : corroboration ? corroboratedHz : 0;
+
+    const verticalVelocityRms = rms(this.verticalVelocityHistory, nowMs, VELOCITY_WINDOW_MS, false);
+    const harmonicWindowMs =
+      frequencyHz > 0
+        ? Math.max(MIN_HARMONIC_WINDOW_MS, Math.min(MAX_HARMONIC_WINDOW_MS, 1000 / frequencyHz))
+        : MIN_HARMONIC_WINDOW_MS;
+    const amplitudeRms = harmonicRms(this.verticalHistory, nowMs, harmonicWindowMs, frequencyHz);
+    const verticalAmplitudeRms = amplitudeRms ?? 0;
+    const armAmplitudeRms = rms(this.armHistory, nowMs, Math.max(harmonicWindowMs, 600), true);
     const periodicity01 = shoulderAdopted
       ? measuredFrequencyHz
         ? clamp01(sprint?.r2 ?? periodicity.regularity)

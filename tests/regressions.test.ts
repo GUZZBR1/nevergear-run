@@ -75,6 +75,13 @@ describe('jump in a run seen only in the knees', () => {
     expect(results.filter((r) => r.time > 9000).every((r) => r.continuous.smoothedSpeedMps < 0.2)).toBe(true);
   });
 
+  it('brakes when the runner takes a couple of steps after landing and then stops', () => {
+    const results = drive((t) => kneeRunWithJump(t, 5800), 9000);
+    const at7326 = results.find((r) => r.time === 7326)!;
+    expect(at7326.continuous.speedMps).toBe(0);
+    expect(at7326.continuous.smoothedSpeedMps).toBeLessThan(0.3);
+  });
+
   it('still stops when the legs rest after the landing', () => {
     const results = drive((t) => kneeRunWithJump(t, 5000), 12_000);
     expect(results.filter((r) => r.time > 9000).every((r) => r.controls.sprintSpeed01 === 0)).toBe(true);
@@ -132,6 +139,8 @@ describe('jumps in a knee run under imperfect conditions', () => {
       return t === dropped ? { ...frame, landmarks: [], worldLandmarks: [] } : frame;
     }, 9000);
     expect(results.filter((r) => r.time > 4000 && r.controls.sprintSpeed01 === 0).map((r) => r.time)).toEqual([]);
+    const landing = results.filter((r) => r.time >= 5500 && r.time <= 7500);
+    expect(landing.every((r) => r.continuous.smoothedSpeedMps > 1)).toBe(true);
   });
 
   it.each([

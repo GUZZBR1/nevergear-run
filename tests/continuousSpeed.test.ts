@@ -505,4 +505,23 @@ describe('ContinuousSpeedEstimator', () => {
     expect(disagreeing.confidence01).toBeGreaterThan(0.5);
   });
 
+  it('does not inflate effort or speed from a rejected off-cadence shoulder sway', () => {
+    const flat = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({}),
+      { cadenceSpm: 300, confidence01: 0.8, source: 'knee' },
+    );
+    const swayed = drive(
+      new ContinuousSpeedEstimator(),
+      6,
+      () => ({ frequencyHz: 2.7, verticalSw: 0.005 }),
+      { cadenceSpm: 300, confidence01: 0.8, source: 'knee' },
+    );
+
+    expect(swayed.cadenceSpm).toBeCloseTo(300, -1);
+    expect(swayed.effort01).toBeLessThanOrEqual(flat.effort01 + 0.08);
+    expect(swayed.speedMps).toBeLessThanOrEqual(flat.speedMps + 0.35);
+  });
+
 });
