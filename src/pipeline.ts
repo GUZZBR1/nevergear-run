@@ -50,7 +50,7 @@ export class RunPipeline {
 
     const eligible =
       tracking.state === 'tracked' ||
-      (tracking.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.5);
+      (tracking.confirmed && tracking.state === 'degraded' && tracking.confidence >= 0.35);
     const now = snapshot.timestampMs;
     const events: RunEvent[] = [];
 
