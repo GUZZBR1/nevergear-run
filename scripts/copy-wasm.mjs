@@ -6,6 +6,8 @@ const root = new URL('../', import.meta.url);
 const source = new URL('node_modules/@mediapipe/tasks-vision/wasm/', root);
 const target = new URL('public/mediapipe/wasm/', root);
 await mkdir(target, { recursive: true });
+// Only the classic runtime is copied because createPoseLandmarker runs on the main window
+// thread (useModule = false); vision_wasm_module_internal.* is only for module WebWorkers.
 for (const file of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm'])
   await copyFile(new URL(file, source), new URL(file, target));
 
