@@ -3,6 +3,10 @@ import { framingAdvice, HeadWarning, type FramingAdvice } from './detector/frami
 import type { PoseSnapshot } from './detector/types.ts';
 import { RunPipeline } from './pipeline.ts';
 import { Recorder } from './recorder.ts';
+import { LocalBroadcastBridge } from './voice/localBroadcastBridge.ts';
+import type { PeersUpdate } from './voice/types.ts';
+import { ProximityVoice } from './voice/proximityVoice.ts';
+import { DEFAULT_PROXIMITY, distanceBetween, proximityGain } from './voice/spatial.ts';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>('video');
@@ -162,4 +166,104 @@ record.addEventListener('click', () => {
   recording = undefined;
   record.textContent = 'Gravar';
   label.disabled = false;
+});
+
+// Voice has its own microphone capture and does not depend on the camera.
+const voiceStart = element<HTMLButtonElement>('voice-start');
+const voiceMute = element<HTMLButtonElement>('voice-mute');
+const voiceX = element<HTMLInputElement>('voice-x');
+const voiceZ = element<HTMLInputElement>('voice-z');
+const voiceYaw = element<HTMLInputElement>('voice-yaw');
+let voice: ProximityVoice | undefined;
+// Local test stand-in; the multiplayer bridge goes here.
+let bridge: LocalBroadcastBridge | undefined;
+let muted = false;
+let lastUpdate: PeersUpdate | undefined;
+
+function showPeers(): void {
+  if (!lastUpdate) return;
+  const { local, peers } = lastUpdate;
+  element('voice-peers').textContent =
+    [...peers]
+      .map(([id, pose]) => {
+        const distance = distanceBetween(local, pose);
+        const volume = voice?.isPeerCulled(id)
+          ? 'fora de alcance (áudio pausado)'
+          : `volume ${Math.round(proximityGain(distance, DEFAULT_PROXIMITY) * 100)}%`;
+        const yaw = Math.round(((pose.yawRad ?? 0) * 180) / Math.PI);
+        return `Aba ${id.slice(0, 4)}: x ${pose.x}, z ${pose.z}, ${yaw}°, ${distance.toFixed(1)} m, ${volume}`;
+      })
+      .join('\n') || 'Nenhuma outra aba com voz ativa.';
+}
+
+function showVoice(): void {
+  if (!voice) return;
+  const mic = { on: 'microfone ligado', muted: 'microfone mudo', off: 'só ouvindo (sem microfone)' }[voice.microphone];
+  const processing = voice.microphoneProcessing;
+  const raw =
+    processing === 'raw' ? ' (sem filtro de ruído)' : processing === 'unsuppressed' ? ' (sem supressão de ruído)' : '';
+  const culled = voice.culledPeers > 0 ? `, ${voice.culledPeers} fora de alcance` : '';
+  element('voice-status').textContent = `Voz ativa: ${mic}${raw}, ${voice.connectedPeers} conectado(s)${culled}`;
+  voiceMute.disabled = voice.microphone === 'off';
+}
+
+function moveVoice(): void {
+  const x = voiceX.valueAsNumber;
+  const z = voiceZ.valueAsNumber;
+  element('voice-x-value').textContent = `${x} m`;
+  element('voice-z-value').textContent = `${z} m`;
+  const yaw = voiceYaw.valueAsNumber;
+  element('voice-yaw-value').textContent = `${yaw}°`;
+  bridge?.setPose({ x, y: 0, z, yawRad: (yaw * Math.PI) / 180 });
+}
+
+function stopVoice(message: string): void {
+  const stopping = voice;
+  voice = undefined;
+  stopping?.dispose();
+  bridge?.close();
+  bridge = undefined;
+  lastUpdate = undefined;
+  muted = false;
+  voiceMute.textContent = 'Mutar';
+  voiceMute.setAttribute('aria-pressed', 'false');
+  voiceMute.disabled = true;
+  voiceStart.disabled = false;
+  element('voice-status').textContent = message;
+  element('voice-peers').textContent = 'Nenhuma outra aba com voz ativa.';
+}
+
+voiceStart.addEventListener('click', async () => {
+  voiceStart.disabled = true;
+  element('voice-status').textContent = 'Ativando voz…';
+  try {
+    bridge = new LocalBroadcastBridge();
+    const current = (voice = new ProximityVoice(bridge, { onChange: () => (showVoice(), showPeers()) }));
+    moveVoice();
+    bridge.onPeersUpdate((update) => {
+      lastUpdate = update;
+      showPeers();
+    });
+    await current.resume();
+    if (voice === current) showVoice();
+  } catch (error) {
+    stopVoice(`Não deu para ativar a voz: ${error instanceof Error ? error.message : error}`);
+  }
+});
+
+voiceMute.addEventListener('click', () => {
+  muted = !muted;
+  voice?.setMuted(muted);
+  voiceMute.textContent = muted ? 'Desmutar' : 'Mutar';
+  voiceMute.setAttribute('aria-pressed', String(muted));
+});
+
+voiceX.addEventListener('input', moveVoice);
+voiceZ.addEventListener('input', moveVoice);
+voiceYaw.addEventListener('input', moveVoice);
+
+// Also resets the controls, in case the page comes back from the back/forward cache.
+addEventListener('pagehide', () => {
+  voice?.dispose();
+  stopVoice('Voz desligada');
 });

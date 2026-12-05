@@ -12,7 +12,7 @@
     "test": "vitest run",
     "replay": "node --experimental-transform-types scripts/replay.ts"
   },
-  "dependencies": { "@mediapipe/tasks-vision": "1.2.3" },
+  "dependencies": { "@mediapipe/tasks-vision": "1.2.3", "@sapphi-red/web-noise-suppressor": "0.4.2" },
   "devDependencies": {
     "@types/node": "24.19.2",
     "typescript": "7.0.2",
