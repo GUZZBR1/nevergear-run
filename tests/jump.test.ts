@@ -10,7 +10,7 @@ const TORSO_DOWN = 0.15;
 function drive(riseSw: (time: number) => number, until = 8000, hipsHidden = false) {
   const pipeline = new RunPipeline();
   const jumps: number[] = [];
-  const speeds: { time: number; speed: number }[] = [];
+  const speeds: { time: number; speed: number; continuousSpeed: number }[] = [];
   for (let time = 0; time <= until; time += 33) {
     const frame = poseWithHipBounce(time, TORSO_DOWN - riseSw(time) * WIDTH);
     const hidden = {
@@ -19,7 +19,7 @@ function drive(riseSw: (time: number) => number, until = 8000, hipsHidden = fals
     };
     const result = pipeline.update(hipsHidden ? hidden : frame);
     if (result.events.some((event) => event.type === 'jump')) jumps.push(time);
-    speeds.push({ time, speed: result.controls.sprintSpeed01 });
+    speeds.push({ time, speed: result.controls.sprintSpeed01, continuousSpeed: result.continuous.smoothedSpeedMps });
   }
   return { jumps, speeds };
 }
@@ -44,6 +44,7 @@ describe('jump from the shoulders', () => {
     const { jumps, speeds } = drive(series, 2000 + 6 * period + 500);
     expect(jumps).toHaveLength(6);
     expect(speeds.every((s) => s.speed === 0)).toBe(true);
+    expect(speeds.every((s) => s.continuousSpeed < 0.2)).toBe(true);
   });
 
   it('does not fire on a running bounce or on standing', () => {
@@ -71,6 +72,19 @@ describe('jump from the shoulders', () => {
     const { jumps, speeds } = drive((time) => (time > 4000 && time < 4500 ? hop(time, 4000) : stride(time)), 7000);
     expect(jumps).toHaveLength(1);
     expect(speeds.filter((s) => s.time > 2500).every((s) => s.speed > 0)).toBe(true);
+    expect(speeds.filter((s) => s.time >= 4000 && s.time <= 6000).every((s) => s.continuousSpeed > 0.5)).toBe(true);
+    expect(speeds.filter((s) => s.time >= 5000 && s.time <= 6000).every((s) => s.continuousSpeed > 1)).toBe(true);
+  });
+
+
+  it.each([550, 700, 900])('does not sustain continuous speed when a run turns into hops every %i ms', (period) => {
+    const series = (time: number) => {
+      if (time <= 4000) return stride(time);
+      const since = time - 4000;
+      return since % period < 400 ? 0.7 * Math.sin((Math.PI * (since % period)) / 400) : 0;
+    };
+    const { speeds } = drive(series, 9000);
+    expect(speeds.filter((s) => s.time > 6000).every((s) => s.continuousSpeed < 0.2)).toBe(true);
   });
 
   it('does not start the runner after a jump from standing, however the landing wobbles', () => {

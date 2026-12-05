@@ -31,4 +31,75 @@ describe('continuous speed in the run pipeline', () => {
     expect(result.continuous.speedMps).toBe(0);
     expect(result.continuous.smoothedSpeedMps).toBeLessThan(0.5);
   });
+
+  it('reports continuous speed end-to-end at a steady 10 fps', () => {
+    const pipeline = new RunPipeline();
+    let result = pipeline.update(runningFrame(0));
+    for (let t = 100; t <= 5000; t += 100) result = pipeline.update(runningFrame(t));
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('reports continuous speed end-to-end across uneven 10–18 fps intervals', () => {
+    const pipeline = new RunPipeline();
+    const steps = [56, 74, 100, 88, 62];
+    let result = pipeline.update(runningFrame(0));
+    let frame = 0;
+    let t = steps[0]!;
+    frame += 1;
+    while (t <= 6000) {
+      result = pipeline.update(runningFrame(t));
+      t += steps[frame % steps.length]!;
+      frame += 1;
+    }
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('keeps continuous speed through recurring 160 ms camera gaps', () => {
+    const pipeline = new RunPipeline();
+    let result = pipeline.update(runningFrame(0));
+    let frame = 1;
+    let t = 33;
+    while (t <= 6000) {
+      result = pipeline.update(runningFrame(t));
+      frame += 1;
+      t += frame % 8 === 0 ? 160 : 33;
+    }
+
+    expect(result.continuous.periodicity01).toBeGreaterThan(0.55);
+    expect(result.continuous.cadenceSpm).toBeGreaterThan(140);
+    expect(result.continuous.cadenceSpm).toBeLessThan(160);
+    expect(result.continuous.smoothedSpeedMps).toBeGreaterThan(1);
+  });
+
+  it('does not treat narrowing shoulders at a fixed height as forward speed', () => {
+    const pipeline = new RunPipeline();
+    let maxSpeed = 0;
+    let maxSmoothedSpeed = 0;
+    for (let t = 0; t <= 2500; t += 33) {
+      const factor = t < 1000 ? 1 : t < 1150 ? 1 - 0.25 * ((t - 1000) / 150) : 0.75;
+      const frame = runningFrame(0);
+      const narrowed = {
+        ...frame,
+        timestampMs: t,
+        landmarks: frame.landmarks.map((point, index) =>
+          index === 11 || index === 12 ? { ...point, x: 0.5 + (point.x - 0.5) * factor } : point,
+        ),
+      };
+      const result = pipeline.update(narrowed);
+      maxSpeed = Math.max(maxSpeed, result.continuous.speedMps);
+      maxSmoothedSpeed = Math.max(maxSmoothedSpeed, result.continuous.smoothedSpeedMps);
+    }
+
+    expect(maxSpeed).toBeLessThan(0.1);
+    expect(maxSmoothedSpeed).toBeLessThan(0.1);
+  });
+
 });

@@ -11,6 +11,8 @@ const SHOULDERS = [11, 12] as const;
 const COAST_TIMEOUT_MS = 600;
 const COAST_HALF_LIFE_MS = 150;
 const COAST_MIN_SPEED01 = 0.02;
+/** Jump detection is necessarily causal; discard the short ascent already ingested before recognition. */
+const JUMP_ASCENT_LOOKBACK_MS = 200;
 
 export interface Controls {
   sprintSpeed01: number;
@@ -61,14 +63,10 @@ export class RunPipeline {
     if (sample) {
       this.missingSince = undefined;
       const jumped = this.jump.update(sample);
-      const { cadence, reading } = this.analyzer.update(
-        sample,
-        current,
-        now,
-        this.jump.suppressesCadence(now),
-        this.jump.hasLanded,
-      );
-      const continuous = this.continuousSpeed.update(sample, now);
+      const cadenceSuspended = this.jump.suppressesCadence(now);
+      const { cadence, reading } = this.analyzer.update(sample, current, now, cadenceSuspended, this.jump.hasLanded);
+      if (jumped) this.continuousSpeed.discardSince(now - JUMP_ASCENT_LOOKBACK_MS);
+      const continuous = this.continuousSpeed.update(sample, now, { suspend: cadenceSuspended });
       this.coast =
         cadence.speed01 > 0
           ? { speed01: cadence.speed01, cadenceSpm: cadence.cadenceSpm, measuredAt: now }

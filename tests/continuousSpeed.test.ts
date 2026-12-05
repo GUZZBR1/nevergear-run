@@ -228,4 +228,142 @@ describe('ContinuousSpeedEstimator', () => {
     expect(reading.speedMps).toBeGreaterThan(4.8);
   });
 
+
+  it('measures a resolvable jog cadence at a steady 10 fps', () => {
+    const estimator = new ContinuousSpeedEstimator();
+    let reading = estimator.update(undefined, 0);
+    for (let ms = 0; ms <= 5000; ms += 100) {
+      const t = ms / 1000;
+      reading = estimator.update(
+        torsoSample(ms, 0.018 * Math.sin(2 * Math.PI * 2.5 * t), 0.05 * Math.sin(2 * Math.PI * 2.5 * t)),
+        ms,
+      );
+    }
+
+    expect(reading.periodicity01).toBeGreaterThan(0.55);
+    expect(reading.cadenceSpm).toBeGreaterThan(140);
+    expect(reading.cadenceSpm).toBeLessThan(160);
+    expect(reading.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('measures a resolvable cadence across uneven 10–18 fps CPU frame intervals', () => {
+    const estimator = new ContinuousSpeedEstimator();
+    const steps = [56, 74, 100, 88, 62];
+    let reading = estimator.update(undefined, 0);
+    let ms = 0;
+    let frame = 0;
+    while (ms <= 6000) {
+      const t = ms / 1000;
+      reading = estimator.update(
+        torsoSample(ms, 0.018 * Math.sin(2 * Math.PI * 2.5 * t), 0.05 * Math.sin(2 * Math.PI * 2.5 * t)),
+        ms,
+      );
+      ms += steps[frame % steps.length]!;
+      frame += 1;
+    }
+
+    expect(reading.periodicity01).toBeGreaterThan(0.55);
+    expect(reading.cadenceSpm).toBeGreaterThan(140);
+    expect(reading.cadenceSpm).toBeLessThan(160);
+    expect(reading.smoothedSpeedMps).toBeGreaterThan(1.5);
+  });
+
+  it('keeps measuring through recurring 160 ms camera gaps', () => {
+    const estimator = new ContinuousSpeedEstimator();
+    let reading = estimator.update(undefined, 0);
+    let ms = 0;
+    let frame = 0;
+    while (ms <= 6000) {
+      const t = ms / 1000;
+      reading = estimator.update(
+        torsoSample(ms, 0.018 * Math.sin(2 * Math.PI * 2.5 * t), 0.05 * Math.sin(2 * Math.PI * 2.5 * t)),
+        ms,
+      );
+      frame += 1;
+      ms += frame % 8 === 0 ? 160 : 33;
+    }
+
+    expect(reading.periodicity01).toBeGreaterThan(0.55);
+    expect(reading.cadenceSpm).toBeGreaterThan(140);
+    expect(reading.cadenceSpm).toBeLessThan(160);
+    expect(reading.smoothedSpeedMps).toBeGreaterThan(1);
+  });
+
+  it('does not report cadence or speed for oscillation faster than the supported band', () => {
+    const reading = drive(new ContinuousSpeedEstimator(), 4, () => ({ frequencyHz: 6.5, verticalSw: 0.012, armSw: 0.03 }));
+
+    expect(reading.cadenceSpm).toBe(0);
+    expect(reading.periodicity01).toBe(0);
+    expect(reading.speedMps).toBe(0);
+  });
+
+  it('does not treat changing shoulder width while standing as vertical motion', () => {
+    const estimator = new ContinuousSpeedEstimator();
+    let maxSpeed = 0;
+    let maxSmoothedSpeed = 0;
+    for (let ms = 0; ms <= 2500; ms += 33) {
+      const width = ms < 1000 ? WIDTH : ms < 1150 ? WIDTH * (1 - 0.25 * ((ms - 1000) / 150)) : WIDTH * 0.75;
+      const reading = estimator.update(torsoSample(ms, 0, 0, width), ms);
+      maxSpeed = Math.max(maxSpeed, reading.speedMps);
+      maxSmoothedSpeed = Math.max(maxSmoothedSpeed, reading.smoothedSpeedMps);
+    }
+
+    expect(maxSpeed).toBeLessThan(0.1);
+    expect(maxSmoothedSpeed).toBeLessThan(0.1);
+  });
+
+  it.each([
+    [33, 120],
+    [33, 179],
+    [33, 240],
+    [100, 120],
+    [100, 179],
+    [100, 240],
+  ])('brakes on broadband image jitter at %i ms intervals and a %i px shoulder width', (intervalMs, widthPx) => {
+    const estimator = new ContinuousSpeedEstimator();
+    const width = widthPx / 1280;
+    for (let ms = 0; ms <= 4000; ms += intervalMs) {
+      const t = ms / 1000;
+      estimator.update(
+        torsoSample(ms, 0.018 * Math.sin(2 * Math.PI * 2.5 * t), 0.05 * Math.sin(2 * Math.PI * 2.5 * t), width),
+        ms,
+      );
+    }
+
+    const stopAt = 4000 + intervalMs;
+    let rawHalfAt: number | undefined;
+    let stoppedAt: number | undefined;
+    let maxSpeedAfterStop = 0;
+    for (let ms = stopAt, frame = 0; ms <= stopAt + 1200; ms += intervalMs, frame += 1) {
+      const jitterSw = (1.4 / widthPx) * Math.sin(frame * 12.9898) * Math.sin(frame * 78.233);
+      const reading = estimator.update(torsoSample(ms, jitterSw, 0, width), ms);
+      if (rawHalfAt === undefined && reading.speedMps < 0.5) rawHalfAt = ms;
+      if (stoppedAt === undefined && reading.smoothedSpeedMps < 0.1) stoppedAt = ms;
+      if (ms >= stopAt + 450) maxSpeedAfterStop = Math.max(maxSpeedAfterStop, reading.speedMps);
+    }
+
+    expect(rawHalfAt).toBeDefined();
+    expect(rawHalfAt! - stopAt).toBeLessThanOrEqual(450);
+    expect(stoppedAt).toBeDefined();
+    expect(stoppedAt! - stopAt).toBeLessThanOrEqual(900);
+    expect(maxSpeedAfterStop).toBeLessThan(1);
+  });
+
+  it('keeps intensity stable across stride phase at a steady slow march', () => {
+    const estimator = new ContinuousSpeedEstimator();
+    const readings = [];
+    for (let ms = 0; ms <= 6000; ms += 33) {
+      const t = ms / 1000;
+      readings.push(
+        estimator.update(
+          torsoSample(ms, 0.012 * Math.sin(2 * Math.PI * 1.5 * t), 0.02 * Math.sin(2 * Math.PI * 1.5 * t)),
+          ms,
+        ),
+      );
+    }
+
+    const tail = readings.slice(-25).map((reading) => reading.intensity01);
+    expect(Math.max(...tail) - Math.min(...tail)).toBeLessThan(0.05);
+  });
+
 });
